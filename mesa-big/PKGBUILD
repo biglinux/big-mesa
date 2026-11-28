@@ -4,6 +4,14 @@
 # whoever opts in (games, new GPUs). The ISO and everyone else keep Manjaro's
 # mesa; installing this replaces it, installing mesa again brings it back.
 #
+#   - Split as Arch and Manjaro split mesa, each package holding the same
+#     files as the one it replaces (vulkan-intel-big for vulkan-intel, and so
+#     on). Installing mesa removes only mesa-big: the Vulkan drivers stay, so
+#     whatever needs vulkan-swrast or a vulkan-driver keeps working, and each
+#     can then be swapped for Manjaro's on its own. mesa-big depends on every
+#     -big Vulkan package, so installing or upgrading it brings them all.
+#     The Vulkan drivers do not use libgallium: any mix of the two works.
+#
 #   - Drivers for PC GPUs and virtual machines: radeonsi, iris, crocus, zink,
 #     virgl and llvmpipe (OpenGL; llvmpipe is the software fallback, softpipe
 #     is left out: it only runs where LLVM is missing, and here it never is);
@@ -27,9 +35,19 @@
 #     build tools only: they are built first against the system LLVM and
 #     clang, and the drivers are then built with them.
 
-pkgname=mesa-big
+pkgbase=mesa-big
+pkgname=(
+  mesa-big
+  vulkan-intel-big
+  vulkan-nouveau-big
+  vulkan-radeon-big
+  vulkan-swrast-big
+  vulkan-virtio-big
+  vulkan-mesa-implicit-layers-big
+  vulkan-mesa-layers-big
+)
 pkgver=26.3.1
-pkgrel=2
+pkgrel=3
 _llvmver=23.1.6
 # spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
@@ -58,19 +76,6 @@ makedepends=(
   git libepoxy vulkan-tools
 )
 _mesaver=1:$pkgver-$pkgrel
-provides=(
-  "mesa=$_mesaver" "mesa-libgl=$_mesaver" "libva-mesa-driver=$_mesaver"
-  "vulkan-intel=$_mesaver" "vulkan-radeon=$_mesaver" "vulkan-nouveau=$_mesaver"
-  "vulkan-virtio=$_mesaver"
-  "vulkan-mesa-layers=$_mesaver" "vulkan-mesa-implicit-layers=$_mesaver"
-  "vulkan-swrast=$_mesaver"
-  libva-driver opengl-driver vulkan-driver
-)
-conflicts=(
-  mesa mesa-libgl libva-mesa-driver vulkan-intel vulkan-radeon vulkan-nouveau
-  vulkan-virtio
-  vulkan-mesa-layers vulkan-mesa-implicit-layers vulkan-swrast
-)
 options=(
   # Mesa rejects LTO ("random issues that are nearly impossible to debug"),
   # and makepkg.conf turns it on by default.
@@ -426,13 +431,126 @@ check() {
   _shaderdb_compare "$srcdir/shaderdb-summary.metrics"
 }
 
-package() {
-  meson install -C build --destdir "$pkgdir"
-  # The simulated GPUs and the Intel tools were only for check().
-  _remove_test_tools
-  # Indirect GLX (remote X clients) through libglvnd, as Arch's mesa does.
-  ln -sr "$pkgdir"/usr/lib/libGLX_{mesa,indirect}.so.0
+# Moves files of the install in $pkgdir (the working directory) into
+# $srcdir/<part>, which a split package then takes whole.
+_pick() { # part file...
+  local part=$srcdir/$1 file
+  shift
+  for file; do
+    mkdir -p "$part/${file%/*}"
+    mv "$file" "$part/$file"
+  done
+}
+
+_licenses() {
   install -Dm644 mesa-$pkgver/docs/license.rst -t "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 llvm-project-$_llvmver.src/llvm/LICENSE.TXT \
     "$pkgdir/usr/share/licenses/$pkgname/LLVM-LICENSE.TXT"
+}
+
+# The dependencies every Vulkan driver here shares, as Arch's split mesa
+# lists them (llvm-libs aside: LLVM is built in).
+_vulkan_depends=(
+  expat glibc libdisplay-info libdrm libgcc libstdc++ libx11 libxcb
+  libxshmfence spirv-tools systemd-libs vulkan-icd-loader
+  vulkan-mesa-implicit-layers wayland xcb-util-keysyms zlib zstd
+)
+
+package_mesa-big() {
+  depends=(
+    expat glibc libdrm libelf libgcc libglvnd libstdc++ libx11 libxcb libxext
+    libxshmfence libxxf86vm lm_sensors spirv-tools vulkan-icd-loader wayland
+    zlib zstd
+    # Its Vulkan half, so installing or upgrading mesa-big brings all of it.
+    vulkan-mesa-implicit-layers-big vulkan-intel-big vulkan-nouveau-big
+    vulkan-radeon-big vulkan-swrast-big vulkan-virtio-big vulkan-mesa-layers-big
+  )
+  provides=(
+    "mesa=$_mesaver" "mesa-libgl=$_mesaver" "libva-mesa-driver=$_mesaver"
+    libva-driver opengl-driver
+  )
+  conflicts=(mesa mesa-libgl libva-mesa-driver)
+
+  meson install -C build --destdir "$pkgdir"
+  # The simulated GPUs and the Intel tools were only for check().
+  _remove_test_tools
+  (
+    cd "$pkgdir" || exit 1
+    _pick vkintel usr/lib/libvulkan_intel{,_hasvk}.so \
+      usr/share/vulkan/icd.d/intel{,_hasvk}_icd.json
+    _pick vknouveau usr/lib/libvulkan_nouveau.so usr/share/vulkan/icd.d/nouveau_icd.json
+    _pick vkradeon usr/lib/libvulkan_radeon.so usr/share/drirc.d/00-radv-defaults.conf \
+      usr/share/vulkan/icd.d/radeon_icd.json
+    _pick vkswrast usr/lib/libvulkan_lvp.so usr/share/vulkan/icd.d/lvp_icd.json
+    _pick vkvirtio usr/lib/libvulkan_virtio.so usr/share/vulkan/icd.d/virtio_icd.json
+    _pick vkimplicit usr/lib/libVkLayer_MESA_device_select.so usr/share/vulkan/implicit_layer.d
+    _pick vklayers usr/lib/libVkLayer_*.so usr/bin usr/share/vulkan/explicit_layer.d
+    rmdir usr/share/vulkan/icd.d usr/share/vulkan
+  )
+  # Indirect GLX (remote X clients) through libglvnd, as Arch's mesa does.
+  ln -sr "$pkgdir"/usr/lib/libGLX_{mesa,indirect}.so.0
+  _licenses
+}
+
+package_vulkan-intel-big() {
+  pkgdesc="Vulkan drivers for Intel GPUs (ANV, hasvk), from mesa-big"
+  depends=("${_vulkan_depends[@]}")
+  provides=("vulkan-intel=$_mesaver" vulkan-driver)
+  conflicts=(vulkan-intel)
+  mv vkintel/* "$pkgdir"
+  _licenses
+}
+
+package_vulkan-nouveau-big() {
+  pkgdesc="Vulkan driver for NVIDIA GPUs (NVK), from mesa-big"
+  depends=("${_vulkan_depends[@]}" libelf)
+  provides=("vulkan-nouveau=$_mesaver" vulkan-driver)
+  conflicts=(vulkan-nouveau)
+  mv vknouveau/* "$pkgdir"
+  _licenses
+}
+
+package_vulkan-radeon-big() {
+  pkgdesc="Vulkan driver for AMD GPUs (RADV), from mesa-big"
+  depends=("${_vulkan_depends[@]}" libelf)
+  provides=("vulkan-radeon=$_mesaver" vulkan-driver)
+  conflicts=(vulkan-radeon)
+  mv vkradeon/* "$pkgdir"
+  _licenses
+}
+
+package_vulkan-swrast-big() {
+  pkgdesc="Vulkan driver for CPUs (lavapipe), from mesa-big"
+  depends=("${_vulkan_depends[@]}")
+  provides=("vulkan-swrast=$_mesaver" vulkan-driver)
+  conflicts=(vulkan-swrast)
+  mv vkswrast/* "$pkgdir"
+  _licenses
+}
+
+package_vulkan-virtio-big() {
+  pkgdesc="Vulkan driver for virtio-gpu (venus), from mesa-big"
+  depends=("${_vulkan_depends[@]}")
+  provides=("vulkan-virtio=$_mesaver" vulkan-driver)
+  conflicts=(vulkan-virtio)
+  mv vkvirtio/* "$pkgdir"
+  _licenses
+}
+
+package_vulkan-mesa-implicit-layers-big() {
+  pkgdesc="Mesa's implicit Vulkan layers, from mesa-big"
+  depends=(glibc libdrm libxcb wayland)
+  provides=("vulkan-mesa-implicit-layers=$_mesaver")
+  conflicts=(vulkan-mesa-implicit-layers)
+  mv vkimplicit/* "$pkgdir"
+  _licenses
+}
+
+package_vulkan-mesa-layers-big() {
+  pkgdesc="Mesa's explicit Vulkan layers, from mesa-big"
+  depends=(glibc libgcc libpng libstdc++ python)
+  provides=("vulkan-mesa-layers=$_mesaver")
+  conflicts=(vulkan-mesa-layers)
+  mv vklayers/* "$pkgdir"
+  _licenses
 }

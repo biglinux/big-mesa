@@ -9,8 +9,9 @@ source OpenGL and Vulkan drivers, for [BigLinux](https://www.biglinux.com.br).
 It is built from the official sources at mesa3d.org, always the latest stable
 release (the `.0` of a new series included), with its own copy of LLVM built
 in, and it is tested during the build on simulated AMD and Intel GPUs. It
-comes in two packages: **mesa-big** (64-bit) and **lib32-mesa-big**, the same
-Mesa for 32-bit games (Steam, Wine).
+comes as **mesa-big** (64-bit) and **lib32-mesa-big**, the same Mesa for
+32-bit games (Steam, Wine), each split into the same packages as Manjaro's
+mesa.
 
 It is for whoever wants new Mesa releases sooner: games, recent GPUs, new
 Vulkan extensions. It is not the default. The ISO and everyone who does not
@@ -67,11 +68,19 @@ the same drivers, without Intel ray tracing (as Arch's `lib32-mesa`).
   `llvm-libs` and keeps working whatever LLVM the system has. AMD shaders are
   compiled by ACO, Mesa's own compiler (radeonsi's default since Mesa 26.0), so
   LLVM is only used by the software drivers, llvmpipe and lavapipe.
-- **One package per architecture.** `mesa`, `vulkan-intel`, `vulkan-radeon`,
-  `vulkan-nouveau`, `vulkan-virtio`, `vulkan-mesa-layers`,
-  `vulkan-mesa-implicit-layers`, `vulkan-swrast` and `libva-mesa-driver` are
-  all in `mesa-big`, which provides and replaces them; their `lib32-` twins
-  are all in `lib32-mesa-big`.
+- **Split as Manjaro's mesa, with `-big` names.** Each package holds the
+  files of the Manjaro package it provides and replaces:
+
+  | mesa-big | replaces |
+  |---|---|
+  | `mesa-big` | `mesa` (OpenGL, EGL, VA-API) |
+  | `vulkan-intel-big`, `vulkan-radeon-big`, `vulkan-nouveau-big`, `vulkan-virtio-big`, `vulkan-swrast-big` | the Vulkan driver of the same name |
+  | `vulkan-mesa-implicit-layers-big`, `vulkan-mesa-layers-big` | the Vulkan layers of the same name |
+
+  The 32-bit ones are the same names with `lib32-` in front. `mesa-big`
+  depends on all of its Vulkan packages, so installing it brings everything.
+  Each can be swapped for Manjaro's on its own: the Vulkan drivers do not use
+  the OpenGL library, so any mix works.
 - **Same compiler and flags as Arch.** GCC, `-O2`, the system's
   `makepkg.conf`. Clang was measured and compiled shaders 3–4% slower; Mesa
   refuses LTO. Faster builds (`-O3`, `x86-64-v3`, PGO) will only be used once
@@ -106,17 +115,27 @@ vulkaninfo --summary | grep driverInfo     # Mesa 26.2.5-big1
 
 ## Going back to Manjaro's mesa
 
-From the Driver Manager, the **Stable** row. Or with pacman, naming the Vulkan
-drivers for your GPU and `vulkan-swrast`, which mesa-big also provides:
+From the Driver Manager, the **Stable** row: it replaces every mesa-big
+package at once.
+
+Or with pacman, accepting the removal of the `-big` packages each one
+replaces. OpenGL first; the Vulkan drivers stay mesa-big's and keep working:
 
 ```bash
-sudo pacman -S mesa vulkan-intel vulkan-mesa-implicit-layers vulkan-swrast \
-  lib32-mesa lib32-vulkan-intel lib32-vulkan-mesa-implicit-layers \
-  lib32-vulkan-swrast                                                 # Intel
-sudo pacman -S mesa vulkan-radeon vulkan-mesa-implicit-layers vulkan-swrast \
-  lib32-mesa lib32-vulkan-radeon lib32-vulkan-mesa-implicit-layers \
-  lib32-vulkan-swrast                                                 # AMD
+sudo pacman -S mesa lib32-mesa
 ```
+
+Then, whenever you like, the Vulkan drivers and layers:
+
+```bash
+sudo pacman -S vulkan-intel vulkan-radeon vulkan-nouveau vulkan-swrast vulkan-virtio \
+  vulkan-mesa-layers vulkan-mesa-implicit-layers \
+  lib32-vulkan-intel lib32-vulkan-radeon lib32-vulkan-nouveau lib32-vulkan-swrast \
+  lib32-vulkan-virtio lib32-vulkan-mesa-layers lib32-vulkan-mesa-implicit-layers
+```
+
+pacman removes only the packages these replace: nothing else on the system
+loses a dependency, or it refuses the whole transaction and changes nothing.
 
 If the desktop does not start, do it from a text console (Ctrl+Alt+F3).
 
@@ -219,7 +238,7 @@ MESA_BIG_JOBS=4 nice makepkg -s
 Each needs about 7 GB of free disk space. Then:
 
 ```bash
-sudo pacman -U mesa-big/mesa-big-*.pkg.tar.zst lib32-mesa-big/lib32-mesa-big-*.pkg.tar.zst
+sudo pacman -U mesa-big/*.pkg.tar.zst lib32-mesa-big/*.pkg.tar.zst
 ```
 
 ### How the official packages are built

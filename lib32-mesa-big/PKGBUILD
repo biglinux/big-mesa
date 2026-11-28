@@ -9,16 +9,29 @@
 #     they are built for the build machine (x86_64, system LLVM) and the
 #     32-bit drivers are built with them.
 #   - No Intel ray tracing in 32-bit, as in Arch's lib32-mesa.
-#   - lavapipe, the software Vulkan driver, as lib32-vulkan-swrast.
+#   - Split as ../mesa-big is (read why there): lib32-vulkan-intel-big for
+#     lib32-vulkan-intel, and so on; lavapipe, the software Vulkan driver, is
+#     lib32-vulkan-swrast-big. Each 32-bit Vulkan package needs its 64-bit
+#     one, by the name either provides, for the manifest the loader reads.
 #   - check() runs what a 32-bit game does first: OpenGL through EGL on
 #     llvmpipe (the static LLVM at work), and Vulkan on lavapipe and on
 #     simulated AMD and Intel GPUs (drm-shim).
 #
 # Keep pkgver and _llvmver equal to ../mesa-big's.
 
-pkgname=lib32-mesa-big
+pkgbase=lib32-mesa-big
+pkgname=(
+  lib32-mesa-big
+  lib32-vulkan-intel-big
+  lib32-vulkan-nouveau-big
+  lib32-vulkan-radeon-big
+  lib32-vulkan-swrast-big
+  lib32-vulkan-virtio-big
+  lib32-vulkan-mesa-implicit-layers-big
+  lib32-vulkan-mesa-layers-big
+)
 pkgver=26.3.1
-pkgrel=2
+pkgrel=3
 _llvmver=23.1.6
 # lib32-spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
@@ -53,19 +66,6 @@ makedepends=(
   libglvnd vulkan-headers
 )
 _mesaver=1:$pkgver-$pkgrel
-provides=(
-  "lib32-mesa=$_mesaver" "lib32-mesa-libgl=$_mesaver" "lib32-libva-mesa-driver=$_mesaver"
-  "lib32-vulkan-intel=$_mesaver" "lib32-vulkan-radeon=$_mesaver"
-  "lib32-vulkan-nouveau=$_mesaver" "lib32-vulkan-virtio=$_mesaver"
-  "lib32-vulkan-mesa-layers=$_mesaver" "lib32-vulkan-mesa-implicit-layers=$_mesaver"
-  "lib32-vulkan-swrast=$_mesaver"
-  lib32-libva-driver lib32-opengl-driver lib32-vulkan-driver
-)
-conflicts=(
-  lib32-mesa lib32-mesa-libgl lib32-libva-mesa-driver lib32-vulkan-intel
-  lib32-vulkan-radeon lib32-vulkan-nouveau lib32-vulkan-virtio
-  lib32-vulkan-mesa-layers lib32-vulkan-mesa-implicit-layers lib32-vulkan-swrast
-)
 options=(
   # Mesa rejects LTO, and makepkg.conf turns it on by default.
   !lto
@@ -332,7 +332,52 @@ check() {
   done
 }
 
-package() {
+# Moves files of the install in $pkgdir (the working directory) into
+# $srcdir/<part>, which a split package then takes whole.
+_pick() { # part file...
+  local part=$srcdir/$1 file
+  shift
+  for file; do
+    mkdir -p "$part/${file%/*}"
+    mv "$file" "$part/$file"
+  done
+}
+
+_licenses() {
+  install -Dm644 mesa-$pkgver/docs/license.rst -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 llvm-project-$_llvmver.src/llvm/LICENSE.TXT \
+    "$pkgdir/usr/share/licenses/$pkgname/LLVM-LICENSE.TXT"
+}
+
+# The dependencies every 32-bit Vulkan driver here shares, as Arch's split
+# lib32-mesa lists them (lib32-llvm-libs aside: LLVM is built in).
+_vulkan_depends=(
+  lib32-expat lib32-gcc-libs lib32-glibc lib32-libdisplay-info lib32-libdrm
+  lib32-libx11 lib32-libxcb lib32-libxshmfence lib32-spirv-tools lib32-systemd
+  lib32-vulkan-icd-loader lib32-vulkan-mesa-implicit-layers lib32-wayland
+  lib32-xcb-util-keysyms lib32-zlib lib32-zstd
+)
+
+package_lib32-mesa-big() {
+  depends=(
+    lib32-expat lib32-gcc-libs lib32-glibc lib32-libdrm lib32-libelf
+    lib32-libglvnd lib32-libx11 lib32-libxcb lib32-libxext lib32-libxshmfence
+    lib32-libxxf86vm lib32-lm_sensors lib32-spirv-tools lib32-vulkan-icd-loader
+    lib32-wayland lib32-zlib lib32-zstd
+    # The 64-bit half: the EGL vendor file and drirc.
+    mesa
+    # Its Vulkan half, so installing or upgrading it brings all of it.
+    lib32-vulkan-mesa-implicit-layers-big lib32-vulkan-intel-big
+    lib32-vulkan-nouveau-big lib32-vulkan-radeon-big lib32-vulkan-swrast-big
+    lib32-vulkan-virtio-big lib32-vulkan-mesa-layers-big
+  )
+  provides=(
+    "lib32-mesa=$_mesaver" "lib32-mesa-libgl=$_mesaver"
+    "lib32-libva-mesa-driver=$_mesaver"
+    lib32-libva-driver lib32-opengl-driver
+  )
+  conflicts=(lib32-mesa lib32-mesa-libgl lib32-libva-mesa-driver)
+
   meson install -C build --destdir "$pkgdir"
   # The simulated GPUs and the Intel tools were only for check(); the Intel
   # tools' libraries go to /usr/lib whatever the libdir.
@@ -341,6 +386,16 @@ package() {
   rmdir "$pkgdir"/usr/lib
   # Everything outside lib32 comes with the 64-bit half.
   rm -rf "$pkgdir"/{etc,usr/bin,usr/include,usr/share}
+  (
+    cd "$pkgdir" || exit 1
+    _pick vkintel usr/lib32/libvulkan_intel{,_hasvk}.so
+    _pick vknouveau usr/lib32/libvulkan_nouveau.so
+    _pick vkradeon usr/lib32/libvulkan_radeon.so
+    _pick vkswrast usr/lib32/libvulkan_lvp.so
+    _pick vkvirtio usr/lib32/libvulkan_virtio.so
+    _pick vkimplicit usr/lib32/libVkLayer_MESA_device_select.so
+    _pick vklayers usr/lib32/libVkLayer_*.so
+  )
   # Indirect GLX (remote X clients) through libglvnd, as Arch's lib32-mesa does.
   ln -sr "$pkgdir"/usr/lib32/libGLX_{mesa,indirect}.so.0
 
@@ -349,7 +404,68 @@ package() {
   if [[ -n $extra ]]; then
     error "unexpected files outside /usr/lib32:"; printf '  %s\n' $extra; return 1
   fi
-  install -Dm644 mesa-$pkgver/docs/license.rst -t "$pkgdir/usr/share/licenses/$pkgname"
-  install -Dm644 llvm-project-$_llvmver.src/llvm/LICENSE.TXT \
-    "$pkgdir/usr/share/licenses/$pkgname/LLVM-LICENSE.TXT"
+  _licenses
+}
+
+package_lib32-vulkan-intel-big() {
+  pkgdesc="Vulkan drivers for Intel GPUs (ANV, hasvk), from mesa-big - 32-bit"
+  depends=("${_vulkan_depends[@]}" vulkan-intel)
+  provides=("lib32-vulkan-intel=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-intel)
+  mv vkintel/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-nouveau-big() {
+  pkgdesc="Vulkan driver for NVIDIA GPUs (NVK), from mesa-big - 32-bit"
+  depends=("${_vulkan_depends[@]}" lib32-libelf vulkan-nouveau)
+  provides=("lib32-vulkan-nouveau=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-nouveau)
+  mv vknouveau/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-radeon-big() {
+  pkgdesc="Vulkan driver for AMD GPUs (RADV), from mesa-big - 32-bit"
+  depends=("${_vulkan_depends[@]}" lib32-libelf vulkan-radeon)
+  provides=("lib32-vulkan-radeon=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-radeon)
+  mv vkradeon/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-swrast-big() {
+  pkgdesc="Vulkan driver for CPUs (lavapipe), from mesa-big - 32-bit"
+  depends=("${_vulkan_depends[@]}" vulkan-swrast)
+  provides=("lib32-vulkan-swrast=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-swrast)
+  mv vkswrast/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-virtio-big() {
+  pkgdesc="Vulkan driver for virtio-gpu (venus), from mesa-big - 32-bit"
+  depends=("${_vulkan_depends[@]}" vulkan-virtio)
+  provides=("lib32-vulkan-virtio=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-virtio)
+  mv vkvirtio/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-mesa-implicit-layers-big() {
+  pkgdesc="Mesa's implicit Vulkan layers, from mesa-big - 32-bit"
+  depends=(lib32-glibc lib32-libdrm lib32-libxcb lib32-wayland vulkan-mesa-implicit-layers)
+  provides=("lib32-vulkan-mesa-implicit-layers=$_mesaver")
+  conflicts=(lib32-vulkan-mesa-implicit-layers)
+  mv vkimplicit/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-mesa-layers-big() {
+  pkgdesc="Mesa's explicit Vulkan layers, from mesa-big - 32-bit"
+  depends=(lib32-gcc-libs lib32-glibc lib32-libpng vulkan-mesa-layers)
+  provides=("lib32-vulkan-mesa-layers=$_mesaver")
+  conflicts=(lib32-vulkan-mesa-layers)
+  mv vklayers/* "$pkgdir"
+  _licenses
 }

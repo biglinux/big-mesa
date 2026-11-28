@@ -29,7 +29,7 @@
 
 pkgname=mesa-big
 pkgver=26.3.1
-pkgrel=1
+pkgrel=2
 _llvmver=23.1.6
 # spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
@@ -261,7 +261,10 @@ build() {
     -D gallium-extra-hud=true
     -D gallium-mediafoundation=disabled
     -D gallium-rusticl=false
-    -D gles1=disabled
+    # EGL configs advertise ES 1 only when it is built, and EGL_OPENGL_ES_BIT is
+    # the default EGL_RENDERABLE_TYPE: GTK and other clients that omit the
+    # attribute find no config without it.
+    -D gles1=enabled
     -D html-docs=disabled
     -D intel-rt=enabled
     -D libunwind=disabled

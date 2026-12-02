@@ -47,8 +47,8 @@ pkgname=(
   vulkan-mesa-layers-big
 )
 pkgver=26.3.1
-pkgrel=3
-_llvmver=23.1.6
+pkgrel=4
+_llvmver=23.1.7
 # spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
 _spirvtools=1:1.4.363.0-1
@@ -145,7 +145,7 @@ for _crate in "${!_crates[@]}"; do
 done
 
 sha256sums=('4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961'
-            'd3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da'
+            'dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c'
             '81a1b28dee87d96f676bd57286297e0552fa4670fdf4723136853316ed5c516b'
             '04c974767429b93fc79050d177b81a309b9e3c7b0fc67651ca6c9d780aa47d9e'
             'b8aa498d22c9bbaf482329839bc5620c46be275a19a812e9a22a2b07529a642a'

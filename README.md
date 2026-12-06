@@ -78,9 +78,13 @@ the same drivers, without Intel ray tracing (as Arch's `lib32-mesa`).
   | `vulkan-mesa-implicit-layers-big`, `vulkan-mesa-layers-big` | the Vulkan layers of the same name |
 
   The 32-bit ones are the same names with `lib32-` in front. `mesa-big`
-  depends on all of its Vulkan packages, so installing it brings everything.
-  Each can be swapped for Manjaro's on its own: the Vulkan drivers do not use
-  the OpenGL library, so any mix works.
+  depends on all of its Vulkan packages, so installing it brings everything,
+  except lavapipe: it asks for `vulkan-swrast`, which Manjaro's package or
+  `vulkan-swrast-big` satisfies, so a system that already has Manjaro's
+  `vulkan-swrast` upgrades without a conflict. Lavapipe stays Manjaro's (with
+  `llvm-libs`) unless `vulkan-swrast-big` is installed by name, as the Driver
+  Manager does. Once `mesa` is back, each can be swapped for Manjaro's on its
+  own: the Vulkan drivers do not use the OpenGL library, so any mix works.
 - **Same compiler and flags as Arch.** GCC, `-O2`, the system's
   `makepkg.conf`. Clang was measured and compiled shaders 3–4% slower; Mesa
   refuses LTO. Faster builds (`-O3`, `x86-64-v3`, PGO) will only be used once
@@ -98,10 +102,10 @@ package would lose a dependency.
 Or with pacman, accepting the removal of the packages they replace:
 
 ```bash
-sudo pacman -S mesa-big lib32-mesa-big
+sudo pacman -S mesa-big lib32-mesa-big vulkan-swrast-big lib32-vulkan-swrast-big
 ```
 
-Without the multilib repository (no 32-bit programs), `mesa-big` alone.
+Without the multilib repository (no 32-bit programs), `mesa-big vulkan-swrast-big` alone.
 
 Then restart the session (or the computer): programs already running keep the
 Mesa they started with.

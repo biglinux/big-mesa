@@ -31,7 +31,7 @@ pkgname=(
   lib32-vulkan-mesa-layers-big
 )
 pkgver=26.3.1
-pkgrel=4
+pkgrel=5
 _llvmver=23.1.7
 # lib32-spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
@@ -366,9 +366,10 @@ package_lib32-mesa-big() {
     lib32-wayland lib32-zlib lib32-zstd
     # The 64-bit half: the EGL vendor file and drirc.
     mesa
-    # Its Vulkan half, so installing or upgrading it brings all of it.
+    # Its Vulkan half, so installing or upgrading it brings all of it;
+    # lavapipe by the name Manjaro's package also has (../mesa-big's header).
     lib32-vulkan-mesa-implicit-layers-big lib32-vulkan-intel-big
-    lib32-vulkan-nouveau-big lib32-vulkan-radeon-big lib32-vulkan-swrast-big
+    lib32-vulkan-nouveau-big lib32-vulkan-radeon-big lib32-vulkan-swrast
     lib32-vulkan-virtio-big lib32-vulkan-mesa-layers-big
   )
   provides=(

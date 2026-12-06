@@ -9,7 +9,10 @@
 #     on). Installing mesa removes only mesa-big: the Vulkan drivers stay, so
 #     whatever needs vulkan-swrast or a vulkan-driver keeps working, and each
 #     can then be swapped for Manjaro's on its own. mesa-big depends on every
-#     -big Vulkan package, so installing or upgrading it brings them all.
+#     -big Vulkan package, so installing or upgrading it brings them all,
+#     except lavapipe: it depends on vulkan-swrast, which Manjaro's package
+#     satisfies too, since systems that installed mesa-big before it had
+#     lavapipe still hold Manjaro's and pacman's conflict prompt defaults to no.
 #     The Vulkan drivers do not use libgallium: any mix of the two works.
 #
 #   - Drivers for PC GPUs and virtual machines: radeonsi, iris, crocus, zink,
@@ -47,7 +50,7 @@ pkgname=(
   vulkan-mesa-layers-big
 )
 pkgver=26.3.1
-pkgrel=4
+pkgrel=5
 _llvmver=23.1.7
 # spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
@@ -461,9 +464,10 @@ package_mesa-big() {
     expat glibc libdrm libelf libgcc libglvnd libstdc++ libx11 libxcb libxext
     libxshmfence libxxf86vm lm_sensors spirv-tools vulkan-icd-loader wayland
     zlib zstd
-    # Its Vulkan half, so installing or upgrading mesa-big brings all of it.
+    # Its Vulkan half, so installing or upgrading mesa-big brings all of it;
+    # lavapipe by the name Manjaro's package also has (see the header).
     vulkan-mesa-implicit-layers-big vulkan-intel-big vulkan-nouveau-big
-    vulkan-radeon-big vulkan-swrast-big vulkan-virtio-big vulkan-mesa-layers-big
+    vulkan-radeon-big vulkan-swrast vulkan-virtio-big vulkan-mesa-layers-big
   )
   provides=(
     "mesa=$_mesaver" "mesa-libgl=$_mesaver" "libva-mesa-driver=$_mesaver"

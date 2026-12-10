@@ -30,8 +30,8 @@ pkgname=(
   lib32-vulkan-mesa-implicit-layers-big
   lib32-vulkan-mesa-layers-big
 )
-pkgver=26.3.1
-pkgrel=5
+pkgver=26.3.2
+pkgrel=1
 _llvmver=23.1.7
 # lib32-spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
@@ -123,7 +123,7 @@ for _crate in "${!_crates[@]}"; do
   )
 done
 
-sha256sums=('4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961'
+sha256sums=('a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
             'dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c'
             'd12e0911801fa1836b5f917e74f331f35705d17e091e9333e770535233017d2c'
             '04c974767429b93fc79050d177b81a309b9e3c7b0fc67651ca6c9d780aa47d9e'

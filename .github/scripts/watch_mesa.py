@@ -36,8 +36,8 @@ import time
 import urllib.error
 import urllib.request
 
-REPOSITORY_URL = "https://github.com/biglinux/big-mesa"
-USER_AGENT = f"big-mesa-watch/1 (+{REPOSITORY_URL})"
+REPOSITORY_URL = "https://github.com/biglinux/mesa-big"
+USER_AGENT = f"mesa-big-watch/1 (+{REPOSITORY_URL})"
 WORKFLOW_REPOSITORY = "biglinux/build-package"
 
 DIRECTORY = "mesa-big"
@@ -538,7 +538,7 @@ def dispatch_behind(root, state_path, dry_run=False, force=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", default=".", help="the big-mesa repository")
+    parser.add_argument("--root", default=".", help="the mesa-big repository")
     sub = parser.add_subparsers(dest="command", required=True)
     follow_cmd = sub.add_parser("follow", help="move the PKGBUILD to new releases")
     follow_cmd.add_argument("--cache", default="mesa-cache", help="downloaded tarballs")

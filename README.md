@@ -230,8 +230,8 @@ gpg --verify mesa-26.2.6.tar.xz.sig mesa-26.2.6.tar.xz
 ## Building it yourself
 
 ```bash
-git clone https://github.com/biglinux/big-mesa
-cd big-mesa/mesa-big
+git clone https://github.com/biglinux/mesa-big
+cd mesa-big/mesa-big
 makepkg -s     # needs the multilib repository
 ```
 
@@ -257,7 +257,7 @@ the directory it is asked for (`pkgbuild_dir: mesa-big`), all sixteen
 packages in one run.
 
 ```
-big-mesa/
+mesa-big/
 ├── .github/
 │   ├── workflows/               # follow Mesa and LLVM; build what testing lacks
 │   └── scripts/                 # the watcher and its tests

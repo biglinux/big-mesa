@@ -15,6 +15,12 @@
 #     lavapipe still hold Manjaro's and pacman's conflict prompt defaults to no.
 #     The Vulkan drivers do not use libgallium: any mix of the two works.
 #
+#   - The 32-bit packages (lib32-mesa-big and lib32-vulkan-*-big, for Steam
+#     and Wine) come from the same run: the same Mesa and drivers built again
+#     for i686, without Intel ray tracing (as in Arch's lib32-mesa), and split
+#     the same way. Each 32-bit Vulkan package needs its 64-bit one, by the
+#     name either provides, for the manifest the loader reads.
+#
 #   - The OpenGL drivers Manjaro's mesa has for PC GPUs and virtual machines:
 #     radeonsi, r600 and r300 (AMD), iris, crocus and i915 (Intel), nouveau
 #     (NVIDIA before Turing: Mesa gives only newer chips to zink), svga
@@ -27,23 +33,26 @@
 #   - Built with GCC, as Arch and Manjaro build Mesa: against clang it
 #     compiled shader-db 3-4% faster (CPU cycles, 4263 shaders, radeonsi).
 #   - No LTO: Mesa rejects it, and so does this package (!lto below).
-#   - LLVM built here, static, and linked into the package: mesa-big does
-#     not depend on llvm-libs, so it keeps working when Manjaro moves LLVM
-#     (stable and testing differ). radeonsi and RADV compile with ACO
-#     (amd-use-llvm=false; ACO is radeonsi's default since Mesa 26.0), so
-#     LLVM runs only in llvmpipe, lavapipe and the software vertex processing
-#     of older GPUs and VMware's (i915, r300 on integrated chipsets, nouveau's
-#     GeForce FX to 7, svga). The AMDGPU target is still built: meson.build asks
-#     for it whenever radeonsi or RADV is built, whatever amd-use-llvm says
-#     (as of Mesa 26.2.5 and main on 2026-10-25). Being static, none of it
-#     ends up in the package: the linker only takes what Mesa calls.
+#   - LLVM built here, for each architecture, static, and linked in: no
+#     package depends on llvm-libs or lib32-llvm-libs, so they keep working
+#     when Manjaro moves LLVM (stable and testing differ). radeonsi and RADV
+#     compile with ACO (amd-use-llvm=false; ACO is radeonsi's default since
+#     Mesa 26.0), so LLVM runs only in llvmpipe, lavapipe and the software
+#     vertex processing of older GPUs and VMware's (i915, r300 on integrated
+#     chipsets, nouveau's GeForce FX to 7, svga). The AMDGPU target is still
+#     built: meson.build asks for it whenever radeonsi or RADV is built,
+#     whatever amd-use-llvm says (as of Mesa 26.2.5 and main on 2026-10-25).
+#     Being static, none of it ends up in the packages: the linker only takes
+#     what Mesa calls.
 #   - Virtual machines: amdgpu and Intel native contexts (the native drivers
 #     inside a guest), plus virgl and venus for hosts without them.
 #   - mesa-clc and the Intel precompiled-shader compiler (ray tracing) are
-#     build tools only: they are built first against the system LLVM and
-#     clang, and the drivers are then built with them.
+#     build tools only: they are built first, for the build machine, against
+#     the system LLVM and clang, and both builds of the drivers use them.
 
 pkgbase=mesa-big
+# mesa-big before the vulkan-*-big packages and lib32-mesa-big before the
+# lib32-vulkan-*-big ones: their package() sets aside the files those take.
 pkgname=(
   mesa-big
   vulkan-intel-big
@@ -53,13 +62,23 @@ pkgname=(
   vulkan-virtio-big
   vulkan-mesa-implicit-layers-big
   vulkan-mesa-layers-big
+  lib32-mesa-big
+  lib32-vulkan-intel-big
+  lib32-vulkan-nouveau-big
+  lib32-vulkan-radeon-big
+  lib32-vulkan-swrast-big
+  lib32-vulkan-virtio-big
+  lib32-vulkan-mesa-implicit-layers-big
+  lib32-vulkan-mesa-layers-big
 )
 pkgver=26.3.2
-pkgrel=3
+pkgrel=4
 _llvmver=23.1.8
-# spirv-tools from Manjaro stable this was built against: its library has no
-# versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
+# spirv-tools and lib32-spirv-tools from Manjaro stable this was built
+# against: their library has no versioned soname, so the watcher rebuilds
+# (pkgrel + 1) when either changes.
 _spirvtools=1:1.4.363.0-1
+_lib32_spirvtools=1:1.4.363.0-1
 _shaderdb=6ec450899fb1cb9d6d4829bbf864288c4e7a5dbb
 # venus-protocol, the Meson subproject venus is built against (Mesa's
 # subprojects/venus-protocol.wrap); the watcher reads it from each release.
@@ -72,16 +91,24 @@ depends=(
   expat glibc libdisplay-info libdrm libelf libgcc libglvnd libpng libstdc++
   libx11 libxcb libxext libxshmfence libxxf86vm lm_sensors python spirv-tools
   systemd-libs vulkan-icd-loader wayland xcb-util-keysyms zlib zstd
+  # 32-bit
+  lib32-expat lib32-gcc-libs lib32-glibc lib32-libdisplay-info lib32-libdrm
+  lib32-libelf lib32-libglvnd lib32-libpng lib32-libx11 lib32-libxcb
+  lib32-libxext lib32-libxshmfence lib32-libxxf86vm lib32-lm_sensors
+  lib32-spirv-tools lib32-systemd lib32-vulkan-icd-loader lib32-wayland
+  lib32-xcb-util-keysyms lib32-zlib lib32-zstd
 )
 makedepends=(
   # Mesa
   cbindgen cmake directx-headers elfutils glslang libclc libva libxml2
   libxrandr meson ninja python-mako python-packaging python-ply
   python-pycparser python-yaml rust rust-bindgen wayland-protocols xorgproto
+  # Mesa, 32-bit
+  lib32-libva lib32-libxrandr lib32-rust-libs
   # mesa-clc and the precompiled-shader compiler, built with the system LLVM
   clang llvm spirv-llvm-translator
-  # check(): vulkaninfo, eglinfo, and shader-db's runner
-  git libepoxy mesa-utils vulkan-tools
+  # check(): test-mesa.c's Vulkan headers, and shader-db's runner
+  git libepoxy vulkan-headers
 )
 _mesaver=1:$pkgver-$pkgrel
 options=(
@@ -96,6 +123,7 @@ source=(
   "git+https://gitlab.freedesktop.org/mesa/shader-db.git#commit=$_shaderdb"
   # venus (virtio Vulkan) is built against it; Mesa would clone it, downloads are off.
   "venus-protocol::git+https://gitlab.freedesktop.org/virgl/venus-protocol.git#tag=v$_venusver"
+  test-mesa.c
 )
 # The Mesa and LLVM tarballs are pinned by checksum. Their release managers'
 # keys are in keys/pgp/: check the .sig with them before updating a checksum
@@ -156,6 +184,7 @@ sha256sums=('a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d'
             '3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433'
             '81a1b28dee87d96f676bd57286297e0552fa4670fdf4723136853316ed5c516b'
             '04c974767429b93fc79050d177b81a309b9e3c7b0fc67651ca6c9d780aa47d9e'
+            '5edf46d1067e6c96de953ae71676d8d7874802a3bf50783e476c29d5b6d96478'
             'b8aa498d22c9bbaf482329839bc5620c46be275a19a812e9a22a2b07529a642a'
             '67914ab451f3bfd2e69e5e9d2ef3858484e7074d63f204fd166ec391b54de21d'
             'ed646292ffc8188ef8ea4d1e0e0150fb15a5c2e12ad9b8fc191ae7a8a7f3c4b9'
@@ -201,15 +230,26 @@ prepare() {
 # build from taking a desktop's memory: each LLVM compile job needs ~1.5 GB.
 _jobs=${MESA_BIG_JOBS:-$(nproc)}
 
-_build_llvm() {
+_build_llvm() { # 64|32
   # X86 for llvmpipe; AMDGPU only for meson's check (see the header). No zstd: LLVM then
   # exports it as -lzstd.so.<version>, which breaks static linking
   # (bbs.archlinux.org/viewtopic.php?id=305005); zlib links fine.
-  cmake -S llvm-project-$_llvmver.src/llvm -B build-llvm -G Ninja \
+  local -a compilers=() target=(-D LLVM_HOST_TRIPLE=x86_64-pc-linux-gnu)
+  if (( $1 == 32 )); then
+    compilers=(CC="gcc -m32" CXX="g++ -m32")
+    # lib32-zlib, found by hand: CMake would take the 64-bit one.
+    target=(
+      -D LLVM_HOST_TRIPLE=i686-pc-linux-gnu
+      -D LLVM_LIBDIR_SUFFIX=
+      -D ZLIB_LIBRARY=/usr/lib32/libz.so
+      -D ZLIB_INCLUDE_DIR=/usr/include
+    )
+  fi
+  env "${compilers[@]}" cmake -S llvm-project-$_llvmver.src/llvm -B "build-llvm$1" -G Ninja \
     -D CMAKE_BUILD_TYPE=Release \
-    -D CMAKE_INSTALL_PREFIX="$srcdir/llvm-static" \
+    -D CMAKE_INSTALL_PREFIX="$srcdir/llvm-static$1" \
     -D LLVM_TARGETS_TO_BUILD="X86;AMDGPU" \
-    -D LLVM_HOST_TRIPLE=x86_64-pc-linux-gnu \
+    "${target[@]}" \
     -D BUILD_SHARED_LIBS=OFF \
     -D LLVM_BUILD_LLVM_DYLIB=OFF \
     -D LLVM_LINK_LLVM_DYLIB=OFF \
@@ -229,11 +269,15 @@ _build_llvm() {
     -D LLVM_ENABLE_LIBPFM=OFF \
     -D LLVM_ENABLE_FFI=OFF \
     -D LLVM_PARALLEL_LINK_JOBS=1
-  cmake --build build-llvm -j "$_jobs" --target install-llvm-headers install-llvm-libraries \
+  cmake --build "build-llvm$1" -j "$_jobs" --target install-llvm-headers install-llvm-libraries \
     install-cmake-exports llvm-config
   # llvm-config is how Mesa finds LLVM. With LLVM_BUILD_TOOLS=OFF it has no
-  # install target; it works out the prefix from where it is run from.
-  install -Dm755 build-llvm/bin/llvm-config -t "$srcdir/llvm-static/bin"
+  # install target; it works out the prefix from where it is run from. The
+  # i686 one runs on the build machine with lib32-glibc.
+  install -Dm755 "build-llvm$1/bin/llvm-config" -t "$srcdir/llvm-static$1/bin"
+  # Mesa needs only what is installed. The CI builds both architectures on
+  # one runner's disk, and each build tree holds several GB.
+  rm -rf "build-llvm$1"
 }
 
 _build_tools() {
@@ -261,12 +305,16 @@ _build_tools() {
 
 build() {
   export MESON_PACKAGE_CACHE_DIR="$srcdir"
-  _build_llvm
+  _build_llvm 64
+  _build_llvm 32
   _build_tools
 
-  printf '[binaries]\nllvm-config = %s\n' "'$srcdir/llvm-static/bin/llvm-config'" > native-llvm.ini
+  # Each build finds its LLVM through llvm-config: a native file for x86_64,
+  # and for i686 a second cross file, which Meson merges with lib32 (from
+  # meson).
+  printf '[binaries]\nllvm-config = %s\n' "'$srcdir/llvm-static64/bin/llvm-config'" > native-llvm.ini
+  printf '[binaries]\nllvm-config = %s\n' "'$srcdir/llvm-static32/bin/llvm-config'" > cross-llvm.ini
   local meson_options=(
-    --native-file native-llvm.ini
     --optimization 2
     -D b_ndebug=true
     -D android-libbacktrace=disabled
@@ -279,7 +327,6 @@ build() {
     # attribute find no config without it.
     -D gles1=enabled
     -D html-docs=disabled
-    -D intel-rt=enabled
     -D libunwind=disabled
     -D llvm=enabled
     -D shared-llvm=disabled
@@ -298,8 +345,12 @@ build() {
     # Simulated GPUs (drm-shim) for check(); package() leaves them out.
     -D tools=drm-shim,intel
   )
-  PATH="$srcdir/tools/usr/bin:$PATH" arch-meson mesa-$pkgver build "${meson_options[@]}"
-  PATH="$srcdir/tools/usr/bin:$PATH" meson compile -C build -j "$_jobs"
+  PATH="$srcdir/tools/usr/bin:$PATH" arch-meson mesa-$pkgver build64 "${meson_options[@]}" \
+    --native-file native-llvm.ini -D intel-rt=enabled
+  PATH="$srcdir/tools/usr/bin:$PATH" meson compile -C build64 -j "$_jobs"
+  PATH="$srcdir/tools/usr/bin:$PATH" arch-meson mesa-$pkgver build32 "${meson_options[@]}" \
+    --cross-file lib32 --cross-file cross-llvm.ini -D intel-rt=disabled
+  PATH="$srcdir/tools/usr/bin:$PATH" meson compile -C build32 -j "$_jobs"
 }
 
 # What -D tools=drm-shim,intel installs, which only check() uses: the
@@ -375,66 +426,89 @@ _shaderdb_compare() { # summary-file
   fi
 }
 
+# Points root, lib and env, locals of check(), at the drivers of one
+# architecture as check() installs them, in $srcdir/check-root<bits>.
+_check_root() { # 64|32
+  root=$srcdir/check-root$1
+  case $1 in
+    64) lib=$root/usr/lib ;;
+    32) lib=$root/usr/lib32 ;;
+  esac
+  env=(
+    LD_LIBRARY_PATH="$lib" LIBGL_DRIVERS_PATH="$lib/dri" GBM_BACKENDS_PATH="$lib/gbm"
+    __EGL_VENDOR_LIBRARY_FILENAMES="$root/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    MESA_SHADER_CACHE_DISABLE=true
+  )
+}
+
 check() {
-  # 1. The point of the static LLVM: nothing in the package may need llvm-libs.
+  # 1. The point of the static LLVM: nothing in the packages may need
+  #    llvm-libs or lib32-llvm-libs.
   local lib missing=0
   while IFS= read -r lib; do
     if ldd "$lib" 2>/dev/null | grep -q 'libLLVM'; then
       echo "links libLLVM: $lib"; missing=1
     fi
-  done < <(find build -name '*.so*' -type f)
+  done < <(find build64 build32 -name '*.so*' -type f)
   (( missing == 0 )) || return 1
 
-  # 2. The drivers built here, on simulated GPUs (Mesa's drm-shim): they must
-  #    load, report this version, and compile real shaders without crashing.
-  #    The shader-db results are kept in $srcdir for comparing releases.
-  local root=$srcdir/check-root version="Mesa $pkgver-big$pkgrel"
-  rm -rf "$root"
-  meson install -C build --destdir "$root" --quiet
-  lib=$root/usr/lib
-  local env=(
-    LD_LIBRARY_PATH="$lib" LIBGL_DRIVERS_PATH="$lib/dri" GBM_BACKENDS_PATH="$lib/gbm"
-    __EGL_VENDOR_LIBRARY_FILENAMES="$root/usr/share/glvnd/egl_vendor.d/50_mesa.json"
-    MESA_SHADER_CACHE_DISABLE=true
-  )
+  # 2. The drivers built here, 32- and 64-bit, as a game first meets them:
+  #    test-mesa.c opens OpenGL through EGL, and Vulkan, on the CPU and on
+  #    simulated GPUs (Mesa's drm-shim). Each driver must load and report
+  #    this version. The outputs are kept in $srcdir.
+  local version="Mesa $pkgver-big$pkgrel" bits root out gpu compiled
+  local gpu_shim gpu_env renderer
+  local -a env gpu_vars
   local -A shim=([amd]=libamdgpu_noop_drm_shim.so [intel]=libintel_noop_drm_shim.so)
   local -A icd=([amd]=radeon_icd.json [intel]=intel_icd.json)
-  local gpu out compiled
+  for bits in 32 64; do
+    _check_root $bits
+    rm -rf "$root"
+    meson install -C build$bits --destdir "$root" --quiet
+    gcc -m$bits -O2 -o test-mesa-$bits test-mesa.c -lEGL -lGL -lvulkan
 
-  for gpu in amd intel; do
-    out=$srcdir/check-vulkan-$gpu.txt
-    env "${env[@]}" LD_PRELOAD="$lib/${shim[$gpu]}" \
-      VK_DRIVER_FILES="$root/usr/share/vulkan/icd.d/${icd[$gpu]}" \
-      vulkaninfo --summary > "$out" 2>&1
-    if ! grep -q "driverInfo *= $version" "$out"; then
-      echo "Vulkan on a simulated $gpu GPU did not report $version:"; tail -20 "$out"; return 1
+    # llvmpipe and lavapipe run on the CPU, with the static LLVM.
+    out=$srcdir/check-$bits-gl-llvmpipe.txt
+    if ! env "${env[@]}" LIBGL_ALWAYS_SOFTWARE=1 ./test-mesa-$bits gl > "$out" 2>&1 ||
+       ! grep -q "GL_RENDERER: llvmpipe (LLVM $_llvmver" "$out" ||
+       ! grep -q "GL_VERSION: .*$version" "$out"; then
+      echo "$bits-bit OpenGL on llvmpipe did not report $version with LLVM $_llvmver:"
+      tail -20 "$out"; return 1
     fi
-  done
-
-  # lavapipe runs on the CPU, so it needs no simulated GPU.
-  out=$srcdir/check-vulkan-lavapipe.txt
-  env "${env[@]}" VK_DRIVER_FILES="$root/usr/share/vulkan/icd.d/lvp_icd.json" \
-    vulkaninfo --summary > "$out" 2>&1
-  if ! grep -q "driverInfo *= $version (LLVM $_llvmver)" "$out"; then
-    echo "lavapipe did not report $version with LLVM $_llvmver:"; tail -20 "$out"; return 1
-  fi
-
-  # OpenGL on simulated GPUs that Mesa does not give to zink: without their
-  # driver it falls back to llvmpipe, and the desktop is drawn on the CPU.
-  # The simulated radeon always shows the loader an RV515 PCI ID, so r600 is
-  # named.
-  local gpu_shim gpu_env renderer
-  local -a gpu_vars
-  while read -r gpu_shim gpu_env renderer; do
-    IFS=, read -ra gpu_vars <<<"$gpu_env"
-    out=$srcdir/check-gl-${renderer// /-}.txt
-    if ! env "${env[@]}" LD_PRELOAD="$lib/lib${gpu_shim}_noop_drm_shim.so" "${gpu_vars[@]}" \
-         eglinfo -B -p surfaceless > "$out" 2>&1 ||
-       ! grep -q "compatibility profile renderer: $renderer" "$out" ||
-       ! grep -q "compatibility profile version: .*$version" "$out"; then
-      echo "OpenGL on a simulated $renderer did not use its driver:"; tail -20 "$out"; return 1
+    out=$srcdir/check-$bits-vulkan-lavapipe.txt
+    if ! env "${env[@]}" VK_DRIVER_FILES="$root/usr/share/vulkan/icd.d/lvp_icd.json" \
+         ./test-mesa-$bits vulkan > "$out" 2>&1 ||
+       ! grep -qF "driverInfo: $version (LLVM $_llvmver)" "$out"; then
+      echo "$bits-bit Vulkan on lavapipe did not report $version with LLVM $_llvmver:"
+      tail -20 "$out"; return 1
     fi
-  done <<'EOF'
+
+    for gpu in amd intel; do
+      out=$srcdir/check-$bits-vulkan-$gpu.txt
+      if ! env "${env[@]}" LD_PRELOAD="$lib/${shim[$gpu]}" \
+           VK_DRIVER_FILES="$root/usr/share/vulkan/icd.d/${icd[$gpu]}" \
+           ./test-mesa-$bits vulkan > "$out" 2>&1 ||
+         ! grep -q "driverInfo: $version" "$out"; then
+        echo "$bits-bit Vulkan on a simulated $gpu GPU did not report $version:"
+        tail -20 "$out"; return 1
+      fi
+    done
+
+    # OpenGL on simulated GPUs that Mesa does not give to zink: without their
+    # driver it falls back to llvmpipe, and the desktop is drawn on the CPU.
+    # The simulated radeon always shows the loader an RV515 PCI ID, so r600 is
+    # named.
+    while read -r gpu_shim gpu_env renderer; do
+      IFS=, read -ra gpu_vars <<<"$gpu_env"
+      out=$srcdir/check-$bits-gl-${renderer// /-}.txt
+      if ! env "${env[@]}" LD_PRELOAD="$lib/lib${gpu_shim}_noop_drm_shim.so" "${gpu_vars[@]}" \
+           ./test-mesa-$bits gl > "$out" 2>&1 ||
+         ! grep -q "GL_RENDERER: $renderer" "$out" ||
+         ! grep -q "GL_VERSION: .*$version" "$out"; then
+        echo "$bits-bit OpenGL on a simulated $renderer did not use its driver:"
+        tail -20 "$out"; return 1
+      fi
+    done <<'EOF'
 nouveau NOUVEAU_CHIPSET=40 NV40
 nouveau NOUVEAU_CHIPSET=a3 NVA3
 nouveau NOUVEAU_CHIPSET=e4 NVE4
@@ -443,9 +517,13 @@ radeon RADEON_GPU_ID=RV515 ATI RV515
 radeon RADEON_GPU_ID=RV770,MESA_LOADER_DRIVER_OVERRIDE=r600 AMD RV770
 radeon RADEON_GPU_ID=BARTS,MESA_LOADER_DRIVER_OVERRIDE=r600 AMD BARTS
 EOF
+  done
 
-  # Through the environment: shader-db's Makefile appends -fopenmp to CFLAGS,
-  # which a command-line CFLAGS would override.
+  # 3. Real shaders, compiled by the 64-bit drivers: none may crash. The
+  #    results are kept in $srcdir for comparing releases. CFLAGS goes through
+  #    the environment: shader-db's Makefile appends -fopenmp to it, which a
+  #    command-line CFLAGS would override.
+  _check_root 64
   CFLAGS="-O2 -I$root/usr/include" LDFLAGS="-L$lib" make -C shader-db run
   : > "$srcdir/shaderdb-summary.metrics"
   for gpu in amd intel; do
@@ -488,6 +566,12 @@ _vulkan_depends=(
   libxshmfence spirv-tools systemd-libs vulkan-icd-loader
   vulkan-mesa-implicit-layers wayland xcb-util-keysyms zlib zstd
 )
+_lib32_vulkan_depends=(
+  lib32-expat lib32-gcc-libs lib32-glibc lib32-libdisplay-info lib32-libdrm
+  lib32-libx11 lib32-libxcb lib32-libxshmfence lib32-spirv-tools lib32-systemd
+  lib32-vulkan-icd-loader lib32-vulkan-mesa-implicit-layers lib32-wayland
+  lib32-xcb-util-keysyms lib32-zlib lib32-zstd
+)
 
 package_mesa-big() {
   depends=(
@@ -505,7 +589,7 @@ package_mesa-big() {
   )
   conflicts=(mesa mesa-libgl libva-mesa-driver)
 
-  meson install -C build --destdir "$pkgdir"
+  meson install -C build64 --destdir "$pkgdir"
   # The simulated GPUs and the Intel tools were only for check().
   _remove_test_tools
   (
@@ -586,5 +670,118 @@ package_vulkan-mesa-layers-big() {
   provides=("vulkan-mesa-layers=$_mesaver")
   conflicts=(vulkan-mesa-layers)
   mv vklayers/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-mesa-big() {
+  pkgdesc="Mesa from mesa3d.org, latest stable release, with LLVM built in (BigLinux) - 32-bit"
+  depends=(
+    lib32-expat lib32-gcc-libs lib32-glibc lib32-libdrm lib32-libelf
+    lib32-libglvnd lib32-libx11 lib32-libxcb lib32-libxext lib32-libxshmfence
+    lib32-libxxf86vm lib32-lm_sensors lib32-spirv-tools lib32-vulkan-icd-loader
+    lib32-wayland lib32-zlib lib32-zstd
+    # The 64-bit half: the EGL vendor file and drirc.
+    mesa
+    # Its Vulkan half, as mesa-big's.
+    lib32-vulkan-mesa-implicit-layers-big lib32-vulkan-intel-big
+    lib32-vulkan-nouveau-big lib32-vulkan-radeon-big lib32-vulkan-swrast
+    lib32-vulkan-virtio-big lib32-vulkan-mesa-layers-big
+  )
+  provides=(
+    "lib32-mesa=$_mesaver" "lib32-mesa-libgl=$_mesaver"
+    "lib32-libva-mesa-driver=$_mesaver"
+    lib32-libva-driver lib32-opengl-driver
+  )
+  conflicts=(lib32-mesa lib32-mesa-libgl lib32-libva-mesa-driver)
+
+  meson install -C build32 --destdir "$pkgdir"
+  # The simulated GPUs and the Intel tools were only for check(); the Intel
+  # tools' libraries go to /usr/lib whatever the libdir.
+  rm -fv "$pkgdir"/usr/lib32/lib*_noop_drm_shim.so \
+    "$pkgdir"/usr/lib/lib{intel_dump_gpu,intel_sanitize_gpu}.so
+  rmdir "$pkgdir"/usr/lib
+  # Everything outside lib32 comes with the 64-bit half.
+  rm -rf "$pkgdir"/{etc,usr/bin,usr/include,usr/share}
+  (
+    cd "$pkgdir" || exit 1
+    _pick lib32/vkintel usr/lib32/libvulkan_intel{,_hasvk}.so
+    _pick lib32/vknouveau usr/lib32/libvulkan_nouveau.so
+    _pick lib32/vkradeon usr/lib32/libvulkan_radeon.so
+    _pick lib32/vkswrast usr/lib32/libvulkan_lvp.so
+    _pick lib32/vkvirtio usr/lib32/libvulkan_virtio.so
+    _pick lib32/vkimplicit usr/lib32/libVkLayer_MESA_device_select.so
+    _pick lib32/vklayers usr/lib32/libVkLayer_*.so
+  )
+  # Indirect GLX (remote X clients) through libglvnd, as Arch's lib32-mesa does.
+  ln -sr "$pkgdir"/usr/lib32/libGLX_{mesa,indirect}.so.0
+
+  local extra
+  extra=$(find "$pkgdir" -mindepth 1 -maxdepth 2 ! -path "$pkgdir/usr" ! -path "$pkgdir/usr/lib32")
+  if [[ -n $extra ]]; then
+    error "unexpected files outside /usr/lib32:"; printf '  %s\n' $extra; return 1
+  fi
+  _licenses
+}
+
+package_lib32-vulkan-intel-big() {
+  pkgdesc="Vulkan drivers for Intel GPUs (ANV, hasvk), from mesa-big - 32-bit"
+  depends=("${_lib32_vulkan_depends[@]}" vulkan-intel)
+  provides=("lib32-vulkan-intel=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-intel)
+  mv lib32/vkintel/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-nouveau-big() {
+  pkgdesc="Vulkan driver for NVIDIA GPUs (NVK), from mesa-big - 32-bit"
+  depends=("${_lib32_vulkan_depends[@]}" lib32-libelf vulkan-nouveau)
+  provides=("lib32-vulkan-nouveau=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-nouveau)
+  mv lib32/vknouveau/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-radeon-big() {
+  pkgdesc="Vulkan driver for AMD GPUs (RADV), from mesa-big - 32-bit"
+  depends=("${_lib32_vulkan_depends[@]}" lib32-libelf vulkan-radeon)
+  provides=("lib32-vulkan-radeon=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-radeon)
+  mv lib32/vkradeon/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-swrast-big() {
+  pkgdesc="Vulkan driver for CPUs (lavapipe), from mesa-big - 32-bit"
+  depends=("${_lib32_vulkan_depends[@]}" vulkan-swrast)
+  provides=("lib32-vulkan-swrast=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-swrast)
+  mv lib32/vkswrast/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-virtio-big() {
+  pkgdesc="Vulkan driver for virtio-gpu (venus), from mesa-big - 32-bit"
+  depends=("${_lib32_vulkan_depends[@]}" vulkan-virtio)
+  provides=("lib32-vulkan-virtio=$_mesaver" lib32-vulkan-driver)
+  conflicts=(lib32-vulkan-virtio)
+  mv lib32/vkvirtio/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-mesa-implicit-layers-big() {
+  pkgdesc="Mesa's implicit Vulkan layers, from mesa-big - 32-bit"
+  depends=(lib32-glibc lib32-libdrm lib32-libxcb lib32-wayland vulkan-mesa-implicit-layers)
+  provides=("lib32-vulkan-mesa-implicit-layers=$_mesaver")
+  conflicts=(lib32-vulkan-mesa-implicit-layers)
+  mv lib32/vkimplicit/* "$pkgdir"
+  _licenses
+}
+
+package_lib32-vulkan-mesa-layers-big() {
+  pkgdesc="Mesa's explicit Vulkan layers, from mesa-big - 32-bit"
+  depends=(lib32-gcc-libs lib32-glibc lib32-libpng vulkan-mesa-layers)
+  provides=("lib32-vulkan-mesa-layers=$_mesaver")
+  conflicts=(lib32-vulkan-mesa-layers)
+  mv lib32/vklayers/* "$pkgdir"
   _licenses
 }

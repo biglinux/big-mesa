@@ -10,8 +10,8 @@ It is built from the official sources at mesa3d.org, always the latest stable
 release (the `.0` of a new series included), with its own copy of LLVM built
 in, and it is tested during the build on simulated AMD, Intel and NVIDIA
 GPUs. It comes as **mesa-big** (64-bit) and **lib32-mesa-big**, the same Mesa
-for 32-bit games (Steam, Wine), each split into the same packages as
-Manjaro's mesa.
+for 32-bit games (Steam, Wine), built together from one PKGBUILD and each
+split into the same packages as Manjaro's mesa.
 
 The BigLinux ISO ships it, so new Mesa releases reach games, recent GPUs and
 new Vulkan extensions sooner. Manjaro's `mesa` can take its place at any time
@@ -150,17 +150,21 @@ If the desktop does not start, do it from a text console (Ctrl+Alt+F3).
 `check()` runs in the CI on every build, and a package that fails it is not
 published:
 
-1. **No LLVM from the system.** No library in the package may link
+1. **No LLVM from the system.** No library in the packages may link
    `libLLVM`.
-2. **The drivers load.** RADV and ANV run on simulated GPUs (Mesa's
-   `drm-shim`, no hardware needed), lavapipe on the CPU; each must report
-   this exact version. OpenGL on simulated older NVIDIA (GeForce 6, 200, 600,
-   10) and AMD (X1000, HD 4000, HD 6000) GPUs must come from their own
-   driver, nouveau, r300 or r600, and not fall back to llvmpipe. i915 and svga
-   have no simulated GPU: they are built, not run.
-3. **They compile real shaders.** shader-db compiles its 8,539 shaders on each
-   simulated GPU (13,504 programs on Intel, which compiles some shaders in more
-   than one variant); a crash, or fewer than 8,000 shaders, fails the build.
+2. **The drivers load, 32- and 64-bit.** A small program built for each
+   architecture ([`test-mesa.c`](mesa-big/test-mesa.c)) does what a game does
+   first, OpenGL through EGL and Vulkan, against the drivers just built:
+   llvmpipe and lavapipe on the CPU, which must report the static LLVM; RADV
+   and ANV on simulated GPUs (Mesa's `drm-shim`, no hardware needed); each
+   must report this exact version. OpenGL on simulated older NVIDIA
+   (GeForce 6, 200, 600, 10) and AMD (X1000, HD 4000, HD 6000) GPUs must come
+   from their own driver, nouveau, r300 or r600, and not fall back to
+   llvmpipe. i915 and svga have no simulated GPU: they are built, not run.
+3. **They compile real shaders.** shader-db compiles its 8,539 shaders with
+   the 64-bit drivers on each simulated GPU (13,504 programs on Intel, which
+   compiles some shaders in more than one variant); a crash, or fewer than
+   8,000 shaders, fails the build.
 4. **Performance control.** The code generated for those shaders (size,
    registers, instructions, cycles, spills) is compared with
    [`shaderdb-baseline.txt`](mesa-big/shaderdb-baseline.txt), the numbers of
@@ -168,14 +172,8 @@ published:
    is reported as a warning in the build log, to be looked at before the
    release goes to stable.
 
-`lib32-mesa-big` runs what a 32-bit game does first, with a small 32-bit
-program built in its `check()` ([`test-lib32.c`](lib32-mesa-big/test-lib32.c)):
-OpenGL through EGL on llvmpipe and Vulkan on lavapipe, which must report the
-static LLVM, OpenGL on the same simulated NVIDIA and AMD GPUs as `mesa-big`,
-and Vulkan on simulated AMD and Intel GPUs, which must report this exact
-version. It also
-fails if any library links `libLLVM`, or if anything outside `/usr/lib32` ends
-up in the package.
+Packaging also fails if anything outside `/usr/lib32` ends up in
+`lib32-mesa-big`.
 
 ## Updating to a new release
 
@@ -185,17 +183,18 @@ Nobody updates it by hand. Two workflows keep it in step, as the
 - **[Follow Mesa and LLVM](.github/workflows/follow-mesa.yml)**, every six
   hours, in the image the packages are built in. When archive.mesa3d.org has a
   newer stable Mesa (the `.0` of a new series included) or GitHub a newer LLVM
-  release of the same major, it moves **both** PKGBUILDs together: downloads
+  release of the same major, it moves the PKGBUILD to them: downloads
   the tarballs and checks their signatures against the release managers' keys
   in [`mesa-big/keys/pgp`](mesa-big/keys/pgp), and nothing else; regenerates
   the NVK crate list and the venus-protocol version (`_venusver`, a git
   source put where Mesa's `subprojects/venus-protocol.wrap` would clone it)
   from the new Mesa, and the checksums; sets `pkgrel` back
-  to 1 and commits. The CI does not import keys, so the PKGBUILDs pin the
+  to 1 and commits. The CI does not import keys, so the PKGBUILD pins the
   tarballs by checksum: this is where the signatures are checked.
 - **[Build what testing lacks](.github/workflows/build-mesa.yml)**, every half
-  hour: sends each package to be built for testing while its PKGBUILD is ahead
-  of biglinux-testing. A build that does not get published is sent again
+  hour: sends the PKGBUILD to be built for testing while biglinux-testing has
+  `mesa-big` or `lib32-mesa-big` at an older version. A build that does not
+  get published is sent again
   after half an hour, up to three attempts in all; the third failure fails the
   workflow, so GitHub mails it.
 
@@ -203,15 +202,15 @@ The build in testing is the gate: a release that does not build, or fails
 `check()`, is never published.
 
 `mesa-big` links `libSPIRV-Tools.so` (and `lib32-mesa-big` its 32-bit twin),
-whose file name carries no version. Each PKGBUILD records, in `_spirvtools`,
-the version from Manjaro stable it was built against; when Manjaro moves it,
-the watcher rebuilds that package (`pkgrel + 1`).
+whose file name carries no version. The PKGBUILD records, in `_spirvtools` and
+`_lib32_spirvtools`, the versions from Manjaro stable it was built against;
+when Manjaro moves either, the watcher rebuilds (`pkgrel + 1`).
 
 **What is left to a person:**
 
 - **A new LLVM major** (24, 25, ...): the watcher opens an issue instead,
-  since a Mesa release may not support it yet. Set `_llvmver` in both
-  PKGBUILDs and run `updpkgsums` in each directory.
+  since a Mesa release may not support it yet. Set `_llvmver` in the
+  PKGBUILD and run `updpkgsums`.
 - **A failed update** (a download, a signature, the checksums) also opens an
   issue. A bad signature means a tarball not signed by a known release
   manager: find out why before adding any key to `keys/pgp`.
@@ -231,45 +230,42 @@ gpg --verify mesa-26.2.6.tar.xz.sig mesa-26.2.6.tar.xz
 ## Building it yourself
 
 ```bash
-git clone https://github.com/biglinux/big-mesa
-cd big-mesa/mesa-big
-makepkg -s
-cd ../lib32-mesa-big     # needs the multilib repository
-makepkg -s
+git clone https://github.com/biglinux/mesa-big
+cd mesa-big/mesa-big
+makepkg -s     # needs the multilib repository
 ```
 
-LLVM is built first, then Mesa, then the tests run. Each LLVM compile job
-needs about 1.5 GB of memory; on a desktop, limit the jobs to keep it usable:
+LLVM is built first, for x86_64 and for i686, then Mesa for each, then the
+tests run. Each LLVM compile job needs about 1.5 GB of memory; on a desktop,
+limit the jobs to keep it usable:
 
 ```bash
 MESA_BIG_JOBS=4 nice makepkg -s
 ```
 
-Each needs about 7 GB of free disk space. Then:
+It needs up to 14 GB of free disk space. Then:
 
 ```bash
-sudo pacman -U mesa-big/*.pkg.tar.zst lib32-mesa-big/*.pkg.tar.zst
+sudo pacman -U *.pkg.tar.zst
 ```
 
 ### How the official packages are built
 
 Official packages are built by the BigLinux CI
 ([build-package](https://github.com/biglinux/build-package)), which builds
-the directory it is asked for (`pkgbuild_dir: mesa-big` or
-`pkgbuild_dir: lib32-mesa-big`).
+the directory it is asked for (`pkgbuild_dir: mesa-big`), all sixteen
+packages in one run.
 
 ```
-big-mesa/
+mesa-big/
 ├── .github/
 │   ├── workflows/               # follow Mesa and LLVM; build what testing lacks
 │   └── scripts/                 # the watcher and its tests
-├── mesa-big/
-│   ├── PKGBUILD                 # Mesa, LLVM, the build and its tests
-│   ├── shaderdb-baseline.txt    # shader-db numbers of the last release
-│   └── keys/pgp/                # Mesa and LLVM release managers' keys
-└── lib32-mesa-big/
-    ├── PKGBUILD                 # the same, for i686
-    └── test-lib32.c             # check(): OpenGL and Vulkan from a 32-bit program
+└── mesa-big/
+    ├── PKGBUILD                 # Mesa and LLVM, 64- and 32-bit, the build and its tests
+    ├── test-mesa.c              # check(): OpenGL and Vulkan, as a game opens them
+    ├── shaderdb-baseline.txt    # shader-db numbers of the last release
+    └── keys/pgp/                # Mesa and LLVM release managers' keys
 ```
 
 ---

@@ -1,12 +1,12 @@
 name: 🧊 Follow Mesa and LLVM
 
-# Moves mesa-big and lib32-mesa-big, together, to each new stable Mesa
+# Moves mesa-big, its 64- and 32-bit packages, to each new stable Mesa
 # release (the .0 of a new series included) and each new LLVM release of the
 # same major: checks the tarballs' signatures with mesa-big/keys/pgp,
 # regenerates the NVK crate list and the checksums, then commits. A new
-# spirv-tools in Manjaro stable rebuilds instead (pkgrel + 1). It builds
-# nothing itself: the build watcher sees the PKGBUILDs ahead of testing and
-# sends them to be built, where check() is the gate.
+# spirv-tools or lib32-spirv-tools in Manjaro stable rebuilds instead
+# (pkgrel + 1). It builds nothing itself: the build watcher sees the PKGBUILD
+# ahead of testing and sends it to be built, where check() is the gate.
 #
 # A new LLVM major, or a run that fails, opens an issue: those are for a
 # person. So is moving testing to stable. See .github/scripts/watch_mesa.py.
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Update the PKGBUILDs, but commit nothing"
+        description: "Update the PKGBUILD, but commit nothing"
         type: boolean
         default: false
 
@@ -35,9 +35,13 @@ jobs:
     timeout-minutes: 60
     # The image the packages are built in: makepkg -g and gpg as the build has them.
     container:
-      image: talesam/community-build:latest
+      # Pinned by digest, the same image build-package pins: move them together.
+      image: talesam/community-build@sha256:49a9fd03f5939c9fc2cec1ece6878b3a0bd7611f15fe43a48cef02cffc1995a4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The update is pushed with the job's token.
+          persist-credentials: true
 
       - name: Prepare the container
         run: |
@@ -48,7 +52,7 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -v
 
       - name: Restore downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: mesa-cache
           key: mesa-cache-${{ hashFiles('mesa-big/PKGBUILD') }}
@@ -60,10 +64,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 .github/scripts/watch_mesa.py follow --cache mesa-cache --result "$RUNNER_TEMP/follow.json"
-          # Keep only the tarballs the PKGBUILDs now name. Nothing is
+          # Keep only the tarballs the PKGBUILD now names. Nothing is
           # downloaded when there is nothing new, and then there is no cache.
           if [[ -d mesa-cache ]]; then
-            ver=$(jq -r '.versions["mesa-big"] | sub("-[0-9]+$"; "")' "$RUNNER_TEMP/follow.json")
+            ver=$(jq -r '.version | sub("-[0-9]+$"; "")' "$RUNNER_TEMP/follow.json")
             llvm=$(jq -r '.llvm // .from_llvm' "$RUNNER_TEMP/follow.json")
             find mesa-cache -mindepth 1 -maxdepth 1 -type f \( -name 'mesa-*' ! -name "mesa-$ver.tar.xz*" \) -delete
             find mesa-cache -mindepth 1 -maxdepth 1 -type f \( -name 'llvm-project-*' ! -name "llvm-project-$llvm.src.tar.xz*" \) -delete
@@ -80,13 +84,13 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898898+github-actions[bot]@users.noreply.github.com"
-          git add mesa-big/PKGBUILD lib32-mesa-big/PKGBUILD
+          git add mesa-big/PKGBUILD
           jq -r '
             if .status == "bumped" then
               "⬆️ mesa-big: Mesa \(.from_mesa) → \(.mesa // .from_mesa), LLVM \(.from_llvm) → \(.llvm // .from_llvm)\n\n" +
               "Updated by the Mesa watcher: both tarballs carry a good signature\n" +
               "from mesa-big/keys/pgp; crate list and checksums regenerated.\n" +
-              "Both packages: \(.versions["mesa-big"]) / \(.versions["lib32-mesa-big"])."
+              "Packages: \(.version)."
             else
               "🔁 Rebuild for spirv-tools: \(.rebuild | join(", "))\n\n" +
               "Manjaro stable moved spirv-tools, whose library has no versioned\n" +
@@ -97,7 +101,7 @@ jobs:
 
       - name: Report what needs a person
         if: failure() || steps.follow.outputs.llvm_major != ''
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           LLVM_MAJOR: ${{ steps.follow.outputs.llvm_major }}
           FAILED: ${{ steps.follow.outcome == 'failure' && 'yes' || '' }}
@@ -108,7 +112,7 @@ jobs:
             if (process.env.FAILED) {
               title = 'mesa-big: the watcher could not update to a new release';
               body = [
-                'The Mesa watcher failed while updating the PKGBUILDs (a download,',
+                'The Mesa watcher failed while updating the PKGBUILD (a download,',
                 'a signature, the crate list or the checksums); nothing was committed.',
                 'A bad signature means a tarball not signed by a key in mesa-big/keys/pgp:',
                 'check where it came from before adding any key.',
@@ -120,8 +124,8 @@ jobs:
               body = [
                 `LLVM ${process.env.LLVM_MAJOR} is a new major release; the watcher only follows the current major.`,
                 '',
-                'Check that the Mesa release supports it, then set `_llvmver` in both',
-                'PKGBUILDs (mesa-big and lib32-mesa-big) and update the checksums.',
+                'Check that the Mesa release supports it, then set `_llvmver` in',
+                'mesa-big/PKGBUILD and update the checksums.',
                 '',
                 `Run: ${run}`,
               ].join('\n');

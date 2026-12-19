@@ -1,9 +1,10 @@
 name: 🔎 Build what testing lacks
 
-# Sends mesa-big and lib32-mesa-big to be built for testing whenever their
-# PKGBUILD is ahead of what biglinux-testing has: a new release committed by
-# the Mesa watcher, or a change made by hand. A build that does not get
-# published is sent again after half an hour, up to three attempts in all.
+# Sends mesa-big, whose PKGBUILD builds the 64- and 32-bit packages, to be
+# built for testing whenever it is ahead of what biglinux-testing has: a new
+# release committed by the Mesa watcher, or a change made by hand. A build
+# that does not get published is sent again after half an hour, up to three
+# attempts in all.
 # See .github/scripts/watch_mesa.py.
 
 on:
@@ -13,7 +14,6 @@ on:
     branches: [main]
     paths:
       - "mesa-big/PKGBUILD"
-      - "lib32-mesa-big/PKGBUILD"
       - ".github/scripts/**"
       - ".github/workflows/build-mesa.yml"
   workflow_dispatch:
@@ -53,7 +53,7 @@ jobs:
           key: watch-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: watch-state-
 
-      - name: Dispatch the packages that are behind
+      - name: Dispatch the PKGBUILD if testing is behind it
         env:
           # A token allowed to dispatch to biglinux/build-package: the organization's
           # WEBHOOK_TOKEN, the one every BigLinux package repository uses.

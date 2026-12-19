@@ -1,4 +1,4 @@
-"""Tests for watch_mesa.py, against the repository's real PKGBUILDs."""
+"""Tests for watch_mesa.py, against the repository's real PKGBUILD."""
 
 import io
 import os
@@ -17,21 +17,16 @@ import watch_mesa  # noqa: E402
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
-def read(directory):
-    with open(os.path.join(ROOT, directory, "PKGBUILD"), encoding="utf-8") as source:
-        return source.read()
-
-
-def texts():
-    return {directory: read(directory) for directory in watch_mesa.PACKAGES}
+def read():
+    return watch_mesa.read_pkgbuild(ROOT)
 
 
 def current(key):
-    return watch_mesa.value(read("mesa-big"), key)
+    return watch_mesa.value(read(), key)
 
 
 def spirv_now():
-    return {d: watch_mesa.value(t, "_spirvtools") for d, t in texts().items()}
+    return {package: current(variable) for variable, package in watch_mesa.SPIRV_TOOLS.items()}
 
 
 class TestUpstream(unittest.TestCase):
@@ -87,7 +82,7 @@ class TestUpstream(unittest.TestCase):
 
 class TestPlan(unittest.TestCase):
     def plan(self, mesa=(), llvm=(), spirv=None):
-        return watch_mesa.plan_follow(texts(), list(mesa), list(llvm), spirv or spirv_now())
+        return watch_mesa.plan_follow(read(), list(mesa), list(llvm), spirv or spirv_now())
 
     def test_nothing_new(self):
         plan = self.plan([current("pkgver")], [current("_llvmver")])
@@ -99,75 +94,57 @@ class TestPlan(unittest.TestCase):
         plan = self.plan([current("pkgver"), "99.0.0"])
         self.assertEqual(plan["mesa"], "99.0.0")
 
-    def test_spirv_tools_moving_rebuilds_only_that_package(self):
-        spirv = spirv_now()
-        spirv["lib32-mesa-big"] = "1:9.9.9-1"
-        plan = self.plan(spirv=spirv)
-        self.assertEqual(plan["rebuild"], ["lib32-mesa-big"])
-
-    def test_pkgbuilds_out_of_step_are_refused(self):
-        out = texts()
-        out["lib32-mesa-big"] = watch_mesa.set_value(out["lib32-mesa-big"], "pkgver", "1.0.0")
-        with self.assertRaises(watch_mesa.PkgbuildError):
-            watch_mesa.plan_follow(out, [], [], spirv_now())
+    def test_either_spirv_tools_moving_rebuilds(self):
+        for package in watch_mesa.SPIRV_TOOLS.values():
+            spirv = dict(spirv_now(), **{package: "1:9.9.9-1"})
+            with self.subTest(package=package):
+                self.assertEqual(self.plan(spirv=spirv)["rebuild"], [package])
 
 
 class TestApply(unittest.TestCase):
-    def test_bump_moves_both_together(self):
-        plan = watch_mesa.plan_follow(texts(), ["99.0.0"], ["23.9.9"], spirv_now())
+    def test_bump_sets_every_version(self):
+        plan = watch_mesa.plan_follow(read(), ["99.0.0"], ["23.9.9"], spirv_now())
         crates = {"bitflags": "9.9.9", "syn": "3.0.0"}
-        updated = watch_mesa.apply_follow(texts(), plan, spirv_now(), crates, "1.2.0")
-        for directory, text in updated.items():
-            with self.subTest(directory=directory):
-                self.assertEqual(watch_mesa.value(text, "pkgver"), "99.0.0")
-                self.assertEqual(watch_mesa.value(text, "_llvmver"), "23.9.9")
-                self.assertEqual(watch_mesa.value(text, "pkgrel"), "1")
-                self.assertIn("declare -A _crates=(\n  bitflags         9.9.9\n  syn              3.0.0\n)", text)
-                self.assertEqual(watch_mesa.value(text, "_venusver"), "1.2.0")
-                self.assertEqual(self.bash_check(text), "ok")
+        text = watch_mesa.apply_follow(read(), plan, spirv_now(), crates, "1.2.0")
+        self.assertEqual(watch_mesa.value(text, "pkgver"), "99.0.0")
+        self.assertEqual(watch_mesa.value(text, "_llvmver"), "23.9.9")
+        self.assertEqual(watch_mesa.value(text, "pkgrel"), "1")
+        self.assertIn("declare -A _crates=(\n  bitflags         9.9.9\n  syn              3.0.0\n)", text)
+        self.assertEqual(watch_mesa.value(text, "_venusver"), "1.2.0")
+        self.assertEqual(self.bash_check(text), "ok")
 
     def test_a_new_llvm_alone_raises_pkgrel(self):
         # Mesa 26.2.6 with LLVM 23.1.5 went out as 26.2.6-1 again, the version
         # already published, and was never built.
-        before = texts()
+        before = read()
         plan = watch_mesa.plan_follow(before, [current("pkgver")], ["23.9.9"], spirv_now())
         self.assertIsNone(plan["mesa"])
-        updated = watch_mesa.apply_follow(before, plan, spirv_now())
-        for directory, text in updated.items():
-            with self.subTest(directory=directory):
-                rel = int(watch_mesa.value(before[directory], "pkgrel"))
-                self.assertEqual(watch_mesa.value(text, "pkgver"), watch_mesa.value(before[directory], "pkgver"))
-                self.assertEqual(watch_mesa.value(text, "_llvmver"), "23.9.9")
-                self.assertEqual(watch_mesa.value(text, "pkgrel"), str(rel + 1))
+        text = watch_mesa.apply_follow(before, plan, spirv_now())
+        self.assertEqual(watch_mesa.value(text, "pkgver"), current("pkgver"))
+        self.assertEqual(watch_mesa.value(text, "_llvmver"), "23.9.9")
+        self.assertEqual(watch_mesa.value(text, "pkgrel"), str(int(current("pkgrel")) + 1))
 
     def test_rebuild_raises_pkgrel_and_records_spirv_tools(self):
-        spirv = spirv_now()
-        spirv["mesa-big"] = "1:9.9.9-1"
-        before = texts()
+        spirv = dict(spirv_now(), **{"lib32-spirv-tools": "1:9.9.9-1"})
+        before = read()
         plan = watch_mesa.plan_follow(before, [], [], spirv)
-        updated = watch_mesa.apply_follow(before, plan, spirv)
-        rel = int(watch_mesa.value(before["mesa-big"], "pkgrel"))
-        self.assertEqual(watch_mesa.value(updated["mesa-big"], "pkgrel"), str(rel + 1))
-        self.assertEqual(watch_mesa.value(updated["mesa-big"], "_spirvtools"), "1:9.9.9-1")
-        self.assertEqual(updated["lib32-mesa-big"], before["lib32-mesa-big"])
+        text = watch_mesa.apply_follow(before, plan, spirv)
+        self.assertEqual(watch_mesa.value(text, "pkgrel"), str(int(current("pkgrel")) + 1))
+        self.assertEqual(watch_mesa.value(text, "_lib32_spirvtools"), "1:9.9.9-1")
+        self.assertEqual(watch_mesa.value(text, "_spirvtools"), current("_spirvtools"))
 
-    def test_crate_list_renders_as_written_in_the_pkgbuilds(self):
+    def test_crate_list_renders_as_written_in_the_pkgbuild(self):
         # The watcher's rendering must not reformat the list it did not change.
-        for directory, text in texts().items():
-            block = re.search(r"^declare -A _crates=\(\n.*?\n\)", text, re.MULTILINE | re.DOTALL).group(0)
-            crates = dict(line.split() for line in block.splitlines()[1:-1])
-            with self.subTest(directory=directory):
-                self.assertEqual(watch_mesa.render_crates(crates), block)
-
-    def test_both_pkgbuilds_carry_the_same_crates(self):
-        blocks = {re.search(r"^declare -A _crates=\(.*?\)", t, re.MULTILINE | re.DOTALL).group(0)
-                  for t in texts().values()}
-        self.assertEqual(len(blocks), 1)
+        block = re.search(r"^declare -A _crates=\(\n.*?\n\)", read(), re.MULTILINE | re.DOTALL).group(0)
+        crates = dict(line.split() for line in block.splitlines()[1:-1])
+        self.assertEqual(watch_mesa.render_crates(crates), block)
 
     def test_sums_are_replaced_whole(self):
-        text = watch_mesa.replace_array(read("mesa-big"), "sha256sums", "sha256sums=('x')")
+        before = read()
+        first_sum = re.search(r"^sha256sums=\('([0-9a-f]{64})'", before, re.MULTILINE).group(1)
+        text = watch_mesa.replace_array(before, "sha256sums", "sha256sums=('x')")
         self.assertIn("sha256sums=('x')\n", text)
-        self.assertNotIn("794b3d17", text)
+        self.assertNotIn(first_sum, text)
         self.assertEqual(self.bash_check(text), "ok")
 
     @staticmethod
@@ -223,7 +200,7 @@ class TestVenus(unittest.TestCase):
             path = tarball(tmp, {"mesa-99.0.0/subprojects/venus-protocol.wrap": VENUS_WRAP})
             self.assertEqual(watch_mesa.venus_from_tarball(path), "1.1.3")
 
-    def test_a_wrap_the_pkgbuilds_do_not_expect_stops_the_bump(self):
+    def test_an_unexpected_wrap_stops_the_bump(self):
         for wrap in (
             VENUS_WRAP.replace("revision = v1.1.3", "revision = main"),
             VENUS_WRAP.replace("venus-protocol.git", "venus-protocol-fork.git"),
@@ -240,13 +217,11 @@ class TestVenus(unittest.TestCase):
             with self.assertRaises(watch_mesa.PkgbuildError):
                 watch_mesa.venus_from_tarball(path)
 
-    def test_both_pkgbuilds_fetch_and_place_the_same_version(self):
-        for directory, text in texts().items():
-            with self.subTest(directory=directory):
-                self.assertEqual(watch_mesa.value(text, "_venusver"), current("_venusver"))
-                self.assertIn('"venus-protocol::git+https://gitlab.freedesktop.org/virgl/venus-protocol.git'
-                              '#tag=v$_venusver"', text)
-                self.assertIn("cp -a ../venus-protocol subprojects/venus-protocol-$_venusver", text)
+    def test_the_pkgbuild_fetches_and_places_it(self):
+        text = read()
+        self.assertIn('"venus-protocol::git+https://gitlab.freedesktop.org/virgl/venus-protocol.git'
+                      '#tag=v$_venusver"', text)
+        self.assertIn("cp -a ../venus-protocol subprojects/venus-protocol-$_venusver", text)
 
 
 @unittest.skipUnless(shutil.which("gpg"), "gpg not installed")
@@ -289,14 +264,17 @@ class TestSignature(unittest.TestCase):
 
 
 class TestDispatch(unittest.TestCase):
-    def test_behind_compares_with_testing(self):
-        here = {d: watch_mesa.package_version(t) for d, t in texts().items()}
-        published = {d: "1:" + v for d, v in here.items()}
-        self.assertEqual(watch_mesa.behind(texts(), published), [])
-        published["lib32-mesa-big"] = "0.1-1"
-        self.assertEqual(watch_mesa.behind(texts(), published), [("lib32-mesa-big", here["lib32-mesa-big"])])
-        del published["mesa-big"]
-        self.assertIn(("mesa-big", here["mesa-big"]), watch_mesa.behind(texts(), published))
+    def test_behind_when_either_package_lags(self):
+        text = read()
+        here = watch_mesa.package_version(text)
+        published = {name: "1:" + here for name in watch_mesa.PUBLISHED}
+        self.assertEqual(watch_mesa.behind(text, published), [])
+        for name in watch_mesa.PUBLISHED:
+            older = dict(published, **{name: "1:0.1-1"})
+            missing = {other: v for other, v in published.items() if other != name}
+            with self.subTest(name=name):
+                self.assertEqual(watch_mesa.behind(text, older), [("mesa-big", here)])
+                self.assertEqual(watch_mesa.behind(text, missing), [("mesa-big", here)])
 
     def test_a_higher_pkgrel_is_ahead(self):
         self.assertGreater(watch_mesa.published_key("26.2.5-2"), watch_mesa.published_key("26.2.5-1"))
@@ -325,12 +303,10 @@ class TestDispatch(unittest.TestCase):
         watch_mesa.check_token("good", lambda url, token: (200, b"{}"))
 
     def test_payload_names_the_directory(self):
-        for directory in watch_mesa.PACKAGES:
-            body = watch_mesa.payload(directory)
-            with self.subTest(directory=directory):
-                self.assertEqual(body["event_type"], directory)
-                self.assertEqual(body["client_payload"]["pkgbuild_dir"], directory)
-                self.assertEqual(body["client_payload"]["branch_type"], "testing")
+        body = watch_mesa.payload(watch_mesa.DIRECTORY)
+        self.assertEqual(body["event_type"], "mesa-big")
+        self.assertEqual(body["client_payload"]["pkgbuild_dir"], "mesa-big")
+        self.assertEqual(body["client_payload"]["branch_type"], "testing")
 
 
 if __name__ == "__main__":

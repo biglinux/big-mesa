@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Keep mesa-big and lib32-mesa-big on the latest Mesa and LLVM releases.
+"""Keep mesa-big on the latest Mesa and LLVM releases.
 
-Two jobs, as the big-kernel watchers do:
+One PKGBUILD, mesa-big/PKGBUILD, builds the 64- and 32-bit packages. Two
+jobs, as the big-kernel watchers do:
 
-follow    Runs in the build image. Moves both PKGBUILDs, together, to the
-          newest stable Mesa release at archive.mesa3d.org (the .0 of a new
-          series included) and the newest LLVM release of the same major;
-          checks both tarballs' signatures with the keys in mesa-big/keys/pgp,
+follow    Runs in the build image. Moves the PKGBUILD to the newest stable
+          Mesa release at archive.mesa3d.org (the .0 of a new series
+          included) and the newest LLVM release of the same major; checks
+          both tarballs' signatures with the keys in mesa-big/keys/pgp,
           regenerates the NVK crate list from the new Mesa and the checksums
-          (makepkg -g). Without a new release, a new spirv-tools in Manjaro
-          stable (its library has no versioned soname) bumps pkgrel instead.
-          A new LLVM major is left to a person: Mesa may not support it yet.
+          (makepkg -g). Without a new release, a new spirv-tools or
+          lib32-spirv-tools in Manjaro stable (their library has no versioned
+          soname) bumps pkgrel instead. A new LLVM major is left to a
+          person: Mesa may not support it yet.
 
-dispatch  Sends each package to be built for testing while its PKGBUILD is
-          ahead of what biglinux-testing has, up to three attempts per
-          version, as the big-kernel module watcher does.
+dispatch  Sends the PKGBUILD to be built for testing while it is ahead of
+          what biglinux-testing has, up to three attempts per version, as
+          the big-kernel module watcher does.
 
 A version that does not build, or fails check(), is never published: the
 build in testing is the gate, and the third failed attempt is reported.
@@ -38,10 +40,14 @@ REPOSITORY_URL = "https://github.com/biglinux/big-mesa"
 USER_AGENT = f"big-mesa-watch/1 (+{REPOSITORY_URL})"
 WORKFLOW_REPOSITORY = "biglinux/build-package"
 
-# Package directory -> the Manjaro package whose library it links unversioned.
-PACKAGES = {
-    "mesa-big": "spirv-tools",
-    "lib32-mesa-big": "lib32-spirv-tools",
+DIRECTORY = "mesa-big"
+# The packages testing must have at the PKGBUILD's version, one per architecture.
+PUBLISHED = ("mesa-big", "lib32-mesa-big")
+# PKGBUILD variable -> the Manjaro package whose library the build links
+# unversioned, and whose version the variable records.
+SPIRV_TOOLS = {
+    "_spirvtools": "spirv-tools",
+    "_lib32_spirvtools": "lib32-spirv-tools",
 }
 KEYS = "mesa-big/keys/pgp"
 
@@ -63,7 +69,7 @@ TESTING_VIEW = [BIGLINUX_DB.format(branch="stable"), BIGLINUX_DB.format(branch="
 
 
 class PkgbuildError(Exception):
-    """A PKGBUILD without a value the watcher needs, or out of step."""
+    """A PKGBUILD without a value the watcher needs."""
 
 
 def log(message):
@@ -85,12 +91,12 @@ def fetch(url):
         return response.read()
 
 
-# --- PKGBUILDs ---------------------------------------------------------------
+# --- PKGBUILD ----------------------------------------------------------------
 
-def value(text, key, where="PKGBUILD"):
+def value(text, key):
     match = re.search(rf"^{key}=(\S+)\s*$", text, re.MULTILINE)
     if not match:
-        raise PkgbuildError(f"{where}: no literal {key}=")
+        raise PkgbuildError(f"PKGBUILD: no literal {key}=")
     return match.group(1).strip("'\"")
 
 
@@ -176,8 +182,8 @@ VENUS_URL = "https://gitlab.freedesktop.org/virgl/venus-protocol.git"
 def venus_from_tarball(path):
     """The venus-protocol version a Mesa release builds venus against.
 
-    From subprojects/venus-protocol.wrap (Mesa 26.3 on). The PKGBUILDs fetch
-    that tag as a git source and put it where the wrap would have cloned it,
+    From subprojects/venus-protocol.wrap (Mesa 26.3 on). The PKGBUILD fetches
+    that tag as a git source and puts it where the wrap would have cloned it,
     so a release that moves it elsewhere, or under another name, stops the
     bump instead of building against the wrong protocol.
     """
@@ -194,7 +200,7 @@ def venus_from_tarball(path):
             match = re.fullmatch(r"v([0-9]+(?:\.[0-9]+)+)", wrap.get("revision", ""))
             if not match or wrap.get("url") != VENUS_URL \
                     or wrap.get("directory") != f"venus-protocol-{match.group(1)}":
-                raise PkgbuildError(f"{path}: subprojects/venus-protocol.wrap is not what the PKGBUILDs expect: {wrap}")
+                raise PkgbuildError(f"{path}: subprojects/venus-protocol.wrap is not what the PKGBUILD expects: {wrap}")
             return match.group(1)
     raise PkgbuildError(f"{path}: no subprojects/venus-protocol.wrap")
 
@@ -224,26 +230,20 @@ def database_versions(data):
 
 # --- follow ------------------------------------------------------------------
 
-def plan_follow(texts, mesa_versions, llvm_versions, spirv):
-    """What to change, from the PKGBUILDs and what upstream and Manjaro have.
+def plan_follow(text, mesa_versions, llvm_versions, spirv):
+    """What to change, from the PKGBUILD and what upstream and Manjaro have.
 
-    texts: {directory: PKGBUILD text}; spirv: {directory: Manjaro's version
-    of the package it links}. Returns a dict: mesa / llvm (new versions or
-    None), rebuild (directories whose spirv-tools moved), llvm_major (a later
-    LLVM major left to a person, or None).
+    spirv: {Manjaro package: its version}. Returns a dict: mesa / llvm (new
+    versions or None), rebuild (the spirv-tools packages that moved),
+    llvm_major (a later LLVM major left to a person, or None).
     """
-    pkgvers = {d: value(t, "pkgver", d) for d, t in texts.items()}
-    llvmvers = {d: value(t, "_llvmver", d) for d, t in texts.items()}
-    if len(set(pkgvers.values())) != 1 or len(set(llvmvers.values())) != 1:
-        raise PkgbuildError(f"the PKGBUILDs are out of step: pkgver {pkgvers}, _llvmver {llvmvers}")
-    current_mesa = next(iter(pkgvers.values()))
-    current_llvm = next(iter(llvmvers.values()))
-
+    current_mesa = value(text, "pkgver")
+    current_llvm = value(text, "_llvmver")
     newer_mesa = [v for v in mesa_versions if version_key(v) > version_key(current_mesa)]
     llvm, llvm_major = newest_llvm(current_llvm, llvm_versions)
     rebuild = sorted(
-        d for d, t in texts.items()
-        if spirv.get(d) and spirv[d] != value(t, "_spirvtools", d)
+        package for variable, package in SPIRV_TOOLS.items()
+        if spirv.get(package) and spirv[package] != value(text, variable)
     )
     return {
         "from_mesa": current_mesa,
@@ -255,31 +255,29 @@ def plan_follow(texts, mesa_versions, llvm_versions, spirv):
     }
 
 
-def apply_follow(texts, plan, spirv, crates=None, venus=None):
-    """The updated PKGBUILD texts (checksums still to be regenerated)."""
-    updated = {}
-    for directory, text in texts.items():
-        if plan["mesa"] or plan["llvm"]:
-            if plan["mesa"]:
-                text = set_value(text, "pkgver", plan["mesa"])
-            if plan["llvm"]:
-                text = set_value(text, "_llvmver", plan["llvm"])
-            # A new LLVM alone keeps pkgver: without a higher pkgrel the build
-            # would carry the version already published, and be skipped.
-            if plan["mesa"]:
-                text = set_value(text, "pkgrel", "1")
-            else:
-                text = set_value(text, "pkgrel", str(int(value(text, "pkgrel", directory)) + 1))
-            if crates:
-                text = replace_array(text, "declare -A _crates", render_crates(crates))
-            if venus:
-                text = set_value(text, "_venusver", venus)
-        elif directory in plan["rebuild"]:
-            text = set_value(text, "pkgrel", str(int(value(text, "pkgrel", directory)) + 1))
-        if spirv.get(directory):
-            text = set_value(text, "_spirvtools", spirv[directory])
-        updated[directory] = text
-    return updated
+def apply_follow(text, plan, spirv, crates=None, venus=None):
+    """The updated PKGBUILD text (checksums still to be regenerated)."""
+    if plan["mesa"] or plan["llvm"]:
+        if plan["mesa"]:
+            text = set_value(text, "pkgver", plan["mesa"])
+        if plan["llvm"]:
+            text = set_value(text, "_llvmver", plan["llvm"])
+        # A new LLVM alone keeps pkgver: without a higher pkgrel the build
+        # would carry the version already published, and be skipped.
+        if plan["mesa"]:
+            text = set_value(text, "pkgrel", "1")
+        else:
+            text = set_value(text, "pkgrel", str(int(value(text, "pkgrel")) + 1))
+        if crates:
+            text = replace_array(text, "declare -A _crates", render_crates(crates))
+        if venus:
+            text = set_value(text, "_venusver", venus)
+    elif plan["rebuild"]:
+        text = set_value(text, "pkgrel", str(int(value(text, "pkgrel")) + 1))
+    for variable, package in SPIRV_TOOLS.items():
+        if spirv.get(package):
+            text = set_value(text, variable, spirv[package])
+    return text
 
 
 def verify_signature(path, signature, keys):
@@ -306,13 +304,13 @@ def download(url, directory):
     return path
 
 
-def regenerate_sums(root, directory, srcdest):
-    """makepkg -g in a package directory, the downloads kept in srcdest."""
-    pkgdir = os.path.join(root, directory)
+def regenerate_sums(root, srcdest):
+    """makepkg -g in the package directory, the downloads kept in srcdest."""
+    pkgdir = os.path.join(root, DIRECTORY)
     result = subprocess.run(["makepkg", "-g"], cwd=pkgdir, capture_output=True, text=True,
                             env=dict(os.environ, SRCDEST=os.path.abspath(srcdest)))
     if result.returncode != 0 or "sha256sums=(" not in result.stdout:
-        raise PkgbuildError(f"{directory}: makepkg -g failed\n{result.stderr[-2000:]}")
+        raise PkgbuildError(f"{DIRECTORY}: makepkg -g failed\n{result.stderr[-2000:]}")
     path = os.path.join(pkgdir, "PKGBUILD")
     with open(path, encoding="utf-8") as source:
         text = source.read()
@@ -321,20 +319,22 @@ def regenerate_sums(root, directory, srcdest):
         out.write(replace_array(text, "sha256sums", block))
 
 
+def read_pkgbuild(root):
+    with open(os.path.join(root, DIRECTORY, "PKGBUILD"), encoding="utf-8") as source:
+        return source.read()
+
+
 def follow(root, cache, result_path):
-    texts = {}
-    for directory in PACKAGES:
-        with open(os.path.join(root, directory, "PKGBUILD"), encoding="utf-8") as source:
-            texts[directory] = source.read()
+    text = read_pkgbuild(root)
     mesa_versions = mesa_releases(fetch(MESA_ARCHIVE).decode())
     llvm_versions = llvm_releases(json.loads(fetch(LLVM_RELEASES)))
     spirv = {}
-    for directory, package in PACKAGES.items():
-        spirv[directory] = database_versions(fetch(MANJARO_DBS[package])).get(package)
-        if not spirv[directory]:
+    for package in SPIRV_TOOLS.values():
+        spirv[package] = database_versions(fetch(MANJARO_DBS[package])).get(package)
+        if not spirv[package]:
             raise PkgbuildError(f"{package} not found in Manjaro stable")
 
-    plan = plan_follow(texts, mesa_versions, llvm_versions, spirv)
+    plan = plan_follow(text, mesa_versions, llvm_versions, spirv)
     status = "none"
     crates = venus = None
     if plan["mesa"] or plan["llvm"]:
@@ -352,17 +352,14 @@ def follow(root, cache, result_path):
     elif plan["rebuild"]:
         status = "rebuilt"
 
-    updated = apply_follow(texts, plan, spirv, crates, venus)
-    for directory, text in updated.items():
-        if text != texts[directory]:
-            with open(os.path.join(root, directory, "PKGBUILD"), "w", encoding="utf-8") as out:
-                out.write(text)
+    updated = apply_follow(text, plan, spirv, crates, venus)
+    if updated != text:
+        with open(os.path.join(root, DIRECTORY, "PKGBUILD"), "w", encoding="utf-8") as out:
+            out.write(updated)
     if status == "bumped":
-        for directory in PACKAGES:
-            regenerate_sums(root, directory, cache)
+        regenerate_sums(root, cache)
 
-    result = dict(plan, status=status, spirv=spirv,
-                  versions={d: package_version(t) for d, t in updated.items()})
+    result = dict(plan, status=status, spirv=spirv, version=package_version(updated))
     with open(result_path, "w", encoding="utf-8") as out:
         json.dump(result, out, indent=2)
     log(json.dumps(result, indent=2))
@@ -377,15 +374,13 @@ MAX_ATTEMPTS = 3
 RETRY_AFTER = 30 * 60
 
 
-def behind(texts, published):
-    """[(directory, version)] whose PKGBUILD is ahead of testing."""
-    builds = []
-    for directory, text in texts.items():
-        expected = package_version(text)
-        have = published.get(directory)
-        if have is None or published_key(expected) > published_key(have):
-            builds.append((directory, expected))
-    return builds
+def behind(text, published):
+    """[(directory, version)] when a package in PUBLISHED is behind the PKGBUILD."""
+    expected = package_version(text)
+    if any(name not in published or published_key(expected) > published_key(published[name])
+           for name in PUBLISHED):
+        return [(DIRECTORY, expected)]
+    return []
 
 
 def attempt(state, key):
@@ -484,16 +479,13 @@ def save_state(path, state):
 
 
 def dispatch_behind(root, state_path, dry_run=False, force=False):
-    texts = {}
-    for directory in PACKAGES:
-        with open(os.path.join(root, directory, "PKGBUILD"), encoding="utf-8") as source:
-            texts[directory] = source.read()
+    text = read_pkgbuild(root)
     published = {}
     for url in TESTING_VIEW:
         published.update(database_versions(fetch(url)))
-    builds = behind(texts, published)
-    for directory, expected in builds:
-        log(f"{directory}: PKGBUILD {expected}, testing has {published.get(directory, 'nothing')}")
+    builds = behind(text, published)
+    for name in PUBLISHED:
+        log(f"{name}: PKGBUILD {package_version(text)}, testing has {published.get(name, 'nothing')}")
 
     try:
         with open(state_path, encoding="utf-8") as source:
@@ -535,7 +527,7 @@ def dispatch_behind(root, state_path, dry_run=False, force=False):
 
     if not dry_run:
         save_state(state_path, state)
-    log(f"{len(builds)} package(s) behind, {dispatched} dispatched")
+    log(f"{len(builds)} PKGBUILD behind testing, {dispatched} dispatched")
     if newly_given_up:
         # Fails this run once, so GitHub mails it; later runs only log it.
         names = ", ".join(f"{d} {v}" for d, v in newly_given_up)
@@ -548,7 +540,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="the big-mesa repository")
     sub = parser.add_subparsers(dest="command", required=True)
-    follow_cmd = sub.add_parser("follow", help="move the PKGBUILDs to new releases")
+    follow_cmd = sub.add_parser("follow", help="move the PKGBUILD to new releases")
     follow_cmd.add_argument("--cache", default="mesa-cache", help="downloaded tarballs")
     follow_cmd.add_argument("--result", default="follow.json", help="what was done, as JSON")
     dispatch_cmd = sub.add_parser("dispatch", help="send what testing lacks to be built")

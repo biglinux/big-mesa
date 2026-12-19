@@ -1,12 +1,13 @@
 /*
- * check() of lib32-mesa-big: what a 32-bit game does first.
+ * check() of mesa-big: what a game does first.
  *
- *   test-lib32 gl      OpenGL through EGL (surfaceless, no display), prints
- *                      GL_RENDERER and GL_VERSION
- *   test-lib32 vulkan  Vulkan, prints the first device's name and driverInfo
+ *   test-mesa gl      OpenGL through EGL (surfaceless, no display), prints
+ *                     GL_RENDERER and GL_VERSION
+ *   test-mesa vulkan  Vulkan, prints the first device's name and driverInfo
  *
- * Built with gcc -m32 against the 32-bit libglvnd and Vulkan loader, so it
- * loads the 32-bit drivers the environment points at.
+ * Built twice, with gcc -m64 and -m32, against libglvnd and the Vulkan
+ * loader of each architecture, so it loads the drivers of that architecture
+ * the environment points at.
  */
 #include <stdio.h>
 #include <string.h>

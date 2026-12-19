@@ -14,8 +14,9 @@
 #     lib32-vulkan-swrast-big. Each 32-bit Vulkan package needs its 64-bit
 #     one, by the name either provides, for the manifest the loader reads.
 #   - check() runs what a 32-bit game does first: OpenGL through EGL on
-#     llvmpipe (the static LLVM at work), and Vulkan on lavapipe and on
-#     simulated AMD and Intel GPUs (drm-shim).
+#     llvmpipe (the static LLVM at work) and on simulated older NVIDIA and AMD
+#     GPUs, and Vulkan on lavapipe and on simulated AMD and Intel GPUs
+#     (drm-shim).
 #
 # Keep pkgver and _llvmver equal to ../mesa-big's.
 
@@ -31,7 +32,7 @@ pkgname=(
   lib32-vulkan-mesa-layers-big
 )
 pkgver=26.3.2
-pkgrel=2
+pkgrel=3
 _llvmver=23.1.8
 # lib32-spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
@@ -242,7 +243,7 @@ build() {
     --optimization 2
     -D b_ndebug=true
     -D android-libbacktrace=disabled
-    -D gallium-drivers=radeonsi,iris,crocus,zink,virgl,llvmpipe
+    -D gallium-drivers=radeonsi,r600,r300,iris,crocus,i915,nouveau,svga,zink,virgl,llvmpipe
     -D gallium-extra-hud=true
     -D gallium-mediafoundation=disabled
     -D gallium-rusticl=false
@@ -330,6 +331,30 @@ check() {
       echo "32-bit Vulkan on a simulated $gpu GPU did not report $version"; return 1
     fi
   done
+
+  # OpenGL on simulated GPUs that Mesa does not give to zink: without their
+  # driver it falls back to llvmpipe (../mesa-big tests the same GPUs).
+  local gpu_shim gpu_env renderer status
+  local -a gpu_vars
+  while read -r gpu_shim gpu_env renderer; do
+    IFS=, read -ra gpu_vars <<<"$gpu_env"
+    status=0
+    out=$(env "${env[@]}" LD_PRELOAD="$lib/lib${gpu_shim}_noop_drm_shim.so" "${gpu_vars[@]}" \
+      ./test-lib32 gl 2>&1) || status=$?
+    echo "$out"
+    if (( status != 0 )) || ! grep -q "GL_RENDERER: $renderer" <<<"$out" ||
+       ! grep -q "GL_VERSION: .*$version" <<<"$out"; then
+      echo "32-bit OpenGL on a simulated $renderer did not use its driver"; return 1
+    fi
+  done <<'EOF'
+nouveau NOUVEAU_CHIPSET=40 NV40
+nouveau NOUVEAU_CHIPSET=a3 NVA3
+nouveau NOUVEAU_CHIPSET=e4 NVE4
+nouveau NOUVEAU_CHIPSET=134 NV134
+radeon RADEON_GPU_ID=RV515 ATI RV515
+radeon RADEON_GPU_ID=RV770,MESA_LOADER_DRIVER_OVERRIDE=r600 AMD RV770
+radeon RADEON_GPU_ID=BARTS,MESA_LOADER_DRIVER_OVERRIDE=r600 AMD BARTS
+EOF
 }
 
 # Moves files of the install in $pkgdir (the working directory) into

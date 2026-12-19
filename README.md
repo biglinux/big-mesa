@@ -4,22 +4,18 @@
 
 # mesa-big — the BigLinux Mesa
 
-**mesa-big** is an optional build of [Mesa](https://www.mesa3d.org), the open
-source OpenGL and Vulkan drivers, for [BigLinux](https://www.biglinux.com.br).
+**mesa-big** is the [BigLinux](https://www.biglinux.com.br) build of
+[Mesa](https://www.mesa3d.org), the open source OpenGL and Vulkan drivers.
 It is built from the official sources at mesa3d.org, always the latest stable
 release (the `.0` of a new series included), with its own copy of LLVM built
-in, and it is tested during the build on simulated AMD and Intel GPUs. It
-comes as **mesa-big** (64-bit) and **lib32-mesa-big**, the same Mesa for
-32-bit games (Steam, Wine), each split into the same packages as Manjaro's
-mesa.
+in, and it is tested during the build on simulated AMD, Intel and NVIDIA
+GPUs. It comes as **mesa-big** (64-bit) and **lib32-mesa-big**, the same Mesa
+for 32-bit games (Steam, Wine), each split into the same packages as
+Manjaro's mesa.
 
-It is for whoever wants new Mesa releases sooner: games, recent GPUs, new
-Vulkan extensions. It is not the default. The ISO and everyone who does not
-install it keep Manjaro's `mesa`.
-
-> **Status: first release in testing.** mesa-big 26.2.5 is being validated on
-> Intel (Arrow Lake) before it is offered to everyone. See the
-> [roadmap](#roadmap).
+The BigLinux ISO ships it, so new Mesa releases reach games, recent GPUs and
+new Vulkan extensions sooner. Manjaro's `mesa` can take its place at any time
+(see [Going back to Manjaro's mesa](#going-back-to-manjaros-mesa)).
 
 ---
 
@@ -48,15 +44,18 @@ install it keep Manjaro's `mesa`.
 
 | Drivers | |
 |---|---|
-| **OpenGL** | radeonsi (AMD), iris (Intel Gen8+), crocus (older Intel), zink (OpenGL on Vulkan), virgl, llvmpipe (software) |
+| **OpenGL** | radeonsi, r600 and r300 (AMD, newest to oldest), iris (Intel Gen8+), crocus (Intel Gen4–7), i915 (Intel GMA 900 to 3150), nouveau (NVIDIA before Turing; newer ones run zink on NVK), svga (VMware, VirtualBox), zink (OpenGL on Vulkan), virgl, llvmpipe (software) |
 | **Vulkan** | RADV (AMD), ANV (Intel), hasvk (older Intel), NVK (NVIDIA), venus (virtual machines), lavapipe (software) |
-| **Video** | VA-API for AMD, all codecs Mesa supports |
-| **Virtual machines** | AMD and Intel native contexts (the host's native driver used inside the guest), plus virgl and venus |
+| **Video** | VA-API for AMD (radeonsi, r600), all codecs Mesa supports |
+| **Virtual machines** | AMD and Intel native contexts (the host's native driver used inside the guest), plus virgl, venus and svga (VMware, VirtualBox) |
 | **Vulkan layers** | device-select, overlay, screenshot, vram-report-limit (anti-lag is built into RADV since Mesa 26.3, as VK_AMD_anti_lag) |
 
-Left out: softpipe (llvmpipe replaces it whenever LLVM is present, and here it
-always is) and OpenCL (see the [roadmap](#roadmap)). The 32-bit package has
-the same drivers, without Intel ray tracing (as Arch's `lib32-mesa`).
+A GPU whose driver is missing is drawn by llvmpipe, on the CPU, so every
+OpenGL driver Manjaro's mesa has for PCs and virtual machines is built. Left
+out: softpipe (llvmpipe replaces it whenever LLVM is present, and here it
+always is), d3d12 (only for WSL), the drivers of ARM SoCs, and OpenCL (see the
+[roadmap](#roadmap)). The 32-bit package has the same drivers, without Intel
+ray tracing (as Arch's `lib32-mesa`).
 
 ## How it differs from Manjaro's mesa
 
@@ -67,7 +66,9 @@ the same drivers, without Intel ray tracing (as Arch's `lib32-mesa`).
   not always agree. mesa-big carries LLVM inside: it does not depend on
   `llvm-libs` and keeps working whatever LLVM the system has. AMD shaders are
   compiled by ACO, Mesa's own compiler (radeonsi's default since Mesa 26.0), so
-  LLVM is only used by the software drivers, llvmpipe and lavapipe.
+  LLVM is only used by the software drivers, llvmpipe and lavapipe, and by the
+  software vertex processing of older GPUs (Intel GMA, the integrated Radeon
+  chipsets of the X1000 era, GeForce FX to 7) and of VMware's (svga).
 - **Split as Manjaro's mesa, with `-big` names.** Each package holds the
   files of the Manjaro package it provides and replaces:
 
@@ -95,9 +96,10 @@ example `Mesa 26.2.5-big1`.
 
 ## Installing
 
-From the **BigLinux Driver Manager**: *Mesa* page, the **BigLinux**
-row, *Switch*. It plans the switch first and refuses it if any installed
-package would lose a dependency.
+The BigLinux ISO installs it. On a system that has Manjaro's `mesa` (installed
+from an older ISO, or switched back), install it from the **BigLinux Driver
+Manager**: *Mesa* page, the **BigLinux** row, *Switch*. It plans the switch
+first and refuses it if any installed package would lose a dependency.
 
 Or with pacman, accepting the removal of the packages they replace:
 
@@ -152,7 +154,10 @@ published:
    `libLLVM`.
 2. **The drivers load.** RADV and ANV run on simulated GPUs (Mesa's
    `drm-shim`, no hardware needed), lavapipe on the CPU; each must report
-   this exact version.
+   this exact version. OpenGL on simulated older NVIDIA (GeForce 6, 200, 600,
+   10) and AMD (X1000, HD 4000, HD 6000) GPUs must come from their own
+   driver, nouveau, r300 or r600, and not fall back to llvmpipe. i915 and svga
+   have no simulated GPU: they are built, not run.
 3. **They compile real shaders.** shader-db compiles its 8,539 shaders on each
    simulated GPU (13,504 programs on Intel, which compiles some shaders in more
    than one variant); a crash, or fewer than 8,000 shaders, fails the build.
@@ -166,8 +171,9 @@ published:
 `lib32-mesa-big` runs what a 32-bit game does first, with a small 32-bit
 program built in its `check()` ([`test-lib32.c`](lib32-mesa-big/test-lib32.c)):
 OpenGL through EGL on llvmpipe and Vulkan on lavapipe, which must report the
-static LLVM, and Vulkan on simulated AMD and Intel GPUs, which must report this
-exact version. It also
+static LLVM, OpenGL on the same simulated NVIDIA and AMD GPUs as `mesa-big`,
+and Vulkan on simulated AMD and Intel GPUs, which must report this exact
+version. It also
 fails if any library links `libLLVM`, or if anything outside `/usr/lib32` ends
 up in the package.
 

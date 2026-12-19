@@ -1,8 +1,8 @@
 # Maintainer: Tales A. Mendonça <talesam@gmail.com>
 #
-# mesa-big: Mesa straight from mesa3d.org, the latest stable release, for
-# whoever opts in (games, new GPUs). The ISO and everyone else keep Manjaro's
-# mesa; installing this replaces it, installing mesa again brings it back.
+# mesa-big: Mesa straight from mesa3d.org, the latest stable release, which
+# the BigLinux ISO ships. It replaces Manjaro's mesa; installing mesa again
+# brings that back.
 #
 #   - Split as Arch and Manjaro split mesa, each package holding the same
 #     files as the one it replaces (vulkan-intel-big for vulkan-intel, and so
@@ -15,20 +15,25 @@
 #     lavapipe still hold Manjaro's and pacman's conflict prompt defaults to no.
 #     The Vulkan drivers do not use libgallium: any mix of the two works.
 #
-#   - Drivers for PC GPUs and virtual machines: radeonsi, iris, crocus, zink,
-#     virgl and llvmpipe (OpenGL; llvmpipe is the software fallback, softpipe
-#     is left out: it only runs where LLVM is missing, and here it never is);
-#     RADV, ANV, hasvk, NVK, venus and lavapipe (Vulkan; lavapipe is the
-#     software driver, Arch's vulkan-swrast, which programs that render
-#     without a GPU depend on).
+#   - The OpenGL drivers Manjaro's mesa has for PC GPUs and virtual machines:
+#     radeonsi, r600 and r300 (AMD), iris, crocus and i915 (Intel), nouveau
+#     (NVIDIA before Turing: Mesa gives only newer chips to zink), svga
+#     (VMware, VirtualBox), zink, virgl and llvmpipe. A GPU without its driver
+#     is drawn by llvmpipe, on the CPU. Left out: softpipe (it only runs where
+#     LLVM is missing, and here it never is), d3d12 (WSL) and ARM SoC drivers.
+#     Vulkan: RADV, ANV, hasvk, NVK, venus and lavapipe (the software driver,
+#     Arch's vulkan-swrast, which programs that render without a GPU depend
+#     on).
 #   - Built with GCC, as Arch and Manjaro build Mesa: against clang it
 #     compiled shader-db 3-4% faster (CPU cycles, 4263 shaders, radeonsi).
 #   - No LTO: Mesa rejects it, and so does this package (!lto below).
 #   - LLVM built here, static, and linked into the package: mesa-big does
 #     not depend on llvm-libs, so it keeps working when Manjaro moves LLVM
 #     (stable and testing differ). radeonsi and RADV compile with ACO
-#     (amd-use-llvm=false; ACO is radeonsi's default since Mesa 26.0), so only
-#     llvmpipe and lavapipe use LLVM. The AMDGPU target is still built: meson.build asks
+#     (amd-use-llvm=false; ACO is radeonsi's default since Mesa 26.0), so
+#     LLVM runs only in llvmpipe, lavapipe and the software vertex processing
+#     of older GPUs and VMware's (i915, r300 on integrated chipsets, nouveau's
+#     GeForce FX to 7, svga). The AMDGPU target is still built: meson.build asks
 #     for it whenever radeonsi or RADV is built, whatever amd-use-llvm says
 #     (as of Mesa 26.2.5 and main on 2026-10-25). Being static, none of it
 #     ends up in the package: the linker only takes what Mesa calls.
@@ -50,7 +55,7 @@ pkgname=(
   vulkan-mesa-layers-big
 )
 pkgver=26.3.2
-pkgrel=2
+pkgrel=3
 _llvmver=23.1.8
 # spirv-tools from Manjaro stable this was built against: its library has no
 # versioned soname, so the watcher rebuilds (pkgrel + 1) when it changes.
@@ -75,8 +80,8 @@ makedepends=(
   python-pycparser python-yaml rust rust-bindgen wayland-protocols xorgproto
   # mesa-clc and the precompiled-shader compiler, built with the system LLVM
   clang llvm spirv-llvm-translator
-  # check(): vulkaninfo, and shader-db's runner
-  git libepoxy vulkan-tools
+  # check(): vulkaninfo, eglinfo, and shader-db's runner
+  git libepoxy mesa-utils vulkan-tools
 )
 _mesaver=1:$pkgver-$pkgrel
 options=(
@@ -265,7 +270,7 @@ build() {
     --optimization 2
     -D b_ndebug=true
     -D android-libbacktrace=disabled
-    -D gallium-drivers=radeonsi,iris,crocus,zink,virgl,llvmpipe
+    -D gallium-drivers=radeonsi,r600,r300,iris,crocus,i915,nouveau,svga,zink,virgl,llvmpipe
     -D gallium-extra-hud=true
     -D gallium-mediafoundation=disabled
     -D gallium-rusticl=false
@@ -413,6 +418,31 @@ check() {
   if ! grep -q "driverInfo *= $version (LLVM $_llvmver)" "$out"; then
     echo "lavapipe did not report $version with LLVM $_llvmver:"; tail -20 "$out"; return 1
   fi
+
+  # OpenGL on simulated GPUs that Mesa does not give to zink: without their
+  # driver it falls back to llvmpipe, and the desktop is drawn on the CPU.
+  # The simulated radeon always shows the loader an RV515 PCI ID, so r600 is
+  # named.
+  local gpu_shim gpu_env renderer
+  local -a gpu_vars
+  while read -r gpu_shim gpu_env renderer; do
+    IFS=, read -ra gpu_vars <<<"$gpu_env"
+    out=$srcdir/check-gl-${renderer// /-}.txt
+    if ! env "${env[@]}" LD_PRELOAD="$lib/lib${gpu_shim}_noop_drm_shim.so" "${gpu_vars[@]}" \
+         eglinfo -B -p surfaceless > "$out" 2>&1 ||
+       ! grep -q "compatibility profile renderer: $renderer" "$out" ||
+       ! grep -q "compatibility profile version: .*$version" "$out"; then
+      echo "OpenGL on a simulated $renderer did not use its driver:"; tail -20 "$out"; return 1
+    fi
+  done <<'EOF'
+nouveau NOUVEAU_CHIPSET=40 NV40
+nouveau NOUVEAU_CHIPSET=a3 NVA3
+nouveau NOUVEAU_CHIPSET=e4 NVE4
+nouveau NOUVEAU_CHIPSET=134 NV134
+radeon RADEON_GPU_ID=RV515 ATI RV515
+radeon RADEON_GPU_ID=RV770,MESA_LOADER_DRIVER_OVERRIDE=r600 AMD RV770
+radeon RADEON_GPU_ID=BARTS,MESA_LOADER_DRIVER_OVERRIDE=r600 AMD BARTS
+EOF
 
   # Through the environment: shader-db's Makefile appends -fopenmp to CFLAGS,
   # which a command-line CFLAGS would override.

@@ -35,9 +35,13 @@ jobs:
     timeout-minutes: 60
     # The image the packages are built in: makepkg -g and gpg as the build has them.
     container:
-      image: talesam/community-build:latest
+      # Pinned by digest, the same image build-package pins: move them together.
+      image: talesam/community-build@sha256:49a9fd03f5939c9fc2cec1ece6878b3a0bd7611f15fe43a48cef02cffc1995a4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The update is pushed with the job's token.
+          persist-credentials: true
 
       - name: Prepare the container
         run: |
@@ -48,7 +52,7 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -v
 
       - name: Restore downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: mesa-cache
           key: mesa-cache-${{ hashFiles('mesa-big/PKGBUILD') }}
@@ -97,7 +101,7 @@ jobs:
 
       - name: Report what needs a person
         if: failure() || steps.follow.outputs.llvm_major != ''
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           LLVM_MAJOR: ${{ steps.follow.outputs.llvm_major }}
           FAILED: ${{ steps.follow.outcome == 'failure' && 'yes' || '' }}

@@ -398,13 +398,15 @@ _shaderdb_summary() { # gpu file
              if ($(i-1) == "Spilled" && $i == "VGPRs:") spilled += $(i+1)
            } }
          END { printf "amd shaders=%d code_size=%d vgprs=%d spilled_vgprs=%d\n", n, size, vgprs, spilled }' "$2" ;;
-    intel) awk '/ shader: [0-9]+ inst,/ { n++
+    # Jay names itself where brw prints its scheduler: only its shaders count.
+    intel | intel-xe2) awk -v gpu="$1" 'gpu == "intel-xe2" && !/ scheduled with mode jay,/ { next }
+           / shader: [0-9]+ inst,/ { n++
            for (i = 2; i <= NF; i++) {
              if ($i == "inst,") inst += $(i-1)
              if ($i == "cycles,") cycles += $(i-1)
              if ($i == "spills:fills,") { split($(i-1), sf, ":"); spills += sf[1]; fills += sf[2] }
            } }
-         END { printf "intel shaders=%d inst=%d cycles=%d spills=%d fills=%d\n", n, inst, cycles, spills, fills }' "$2" ;;
+         END { printf "%s shaders=%d inst=%d cycles=%d spills=%d fills=%d\n", gpu, n, inst, cycles, spills, fills }' "$2" ;;
   esac
 }
 
@@ -540,12 +542,15 @@ EOF
   #    command-line CFLAGS would override.
   _check_root 64
   CFLAGS="-O2 -I$root/usr/include" LDFLAGS="-L$lib" make -C shader-db run
-  local -A floor=([amd]=8000 [intel]=11000)
+  # Intel has two compilers: brw up to Xe (a simulated Skylake) and Jay from
+  # Xe2 on (a simulated Lunar Lake).
+  shim[intel-xe2]=${shim[intel]}
+  local -A platform=([intel]=skl [intel-xe2]=lnl) floor=([amd]=8000 [intel]=11000 [intel-xe2]=10000)
   : > "$srcdir/shaderdb-summary.metrics"
-  for gpu in amd intel; do
+  for gpu in amd intel intel-xe2; do
     out=$srcdir/check-shaderdb-$gpu.txt
     if ! (cd shader-db && env "${env[@]}" LD_PRELOAD="$lib/${shim[$gpu]}" \
-          ./run -j "$_jobs" shaders > "$out" 2>&1); then
+          INTEL_STUB_GPU_PLATFORM="${platform[$gpu]:-}" ./run -j "$_jobs" shaders > "$out" 2>&1); then
       echo "shader-db failed on a simulated $gpu GPU:"; tail -20 "$out"; return 1
     fi
     # Counted from the driver's own statistics: shader-db counts the shaders

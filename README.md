@@ -171,9 +171,12 @@ published:
    llvmpipe. radeonsi and iris run in the next step, 64-bit only. The others
    (crocus, i915, svga, virgl, zink, NVK, hasvk and venus) are built, not run.
 3. **They compile real shaders.** shader-db compiles its 8,539 shaders with
-   the 64-bit drivers on each simulated GPU (about 13,500 programs on Intel,
-   which compiles some shaders in more than one variant); a crash, or fewer than
-   8,000 shaders on AMD or 11,000 programs on Intel, fails the build.
+   the 64-bit drivers on each simulated GPU: an AMD one and two Intel ones,
+   since Mesa has a compiler for Intel up to Xe (brw, on a Skylake) and another
+   from Xe2 on (Jay, on a Lunar Lake). Intel compiles some shaders in more than
+   one variant: about 13,500 programs on Skylake and 12,700 on Lunar Lake. A
+   crash, or fewer than 8,000 shaders on AMD, 11,000 programs on Skylake or
+   10,000 on Lunar Lake, fails the build.
 4. **Performance control.** The code generated for those shaders (size,
    registers, instructions, cycles, spills) is compared with
    [`shaderdb-baseline.txt`](mesa-big/shaderdb-baseline.txt), the numbers of
@@ -225,15 +228,15 @@ when Manjaro moves either, the watcher rebuilds (`pkgrel + 1`).
 - **A new LLVM major** (24, 25, ...): the watcher opens an issue instead,
   since a Mesa release may not support it yet. Set `_llvmver` in the
   PKGBUILD, raise `pkgrel` (without it nothing is built) and run `updpkgsums`.
+- **A patch Mesa has taken in:** the build skips it with a warning; delete the
+  file and its line in `source`. One that no longer applies fails the build.
 - **A failed update** (a download, a signature, the checksums, the push) also
   opens an issue. A bad signature means a tarball not signed by a known release
   manager, or a key that expired or was revoked: find out why before adding or
-- **A patch Mesa has taken in:** the build skips it with a warning; delete the
-  file and its line in `source`. One that no longer applies fails the build.
   renewing any key in `keys/pgp`.
 - **Moving a release from testing to stable.**
 - **The shader-db baseline:** once a release is published, copy the
-  `amd shaders=` and `intel shaders=` lines of its build log into
+  `amd`, `intel` and `intel-xe2` `shaders=` lines of its build log into
   `shaderdb-baseline.txt` and name the release in its header, so the next
   release is compared with it.
 
@@ -281,10 +284,10 @@ mesa-big/
 │   └── scripts/                 # the watcher and its tests
 └── mesa-big/
     ├── PKGBUILD                 # Mesa and LLVM, 64- and 32-bit, the build and its tests
+    ├── *.patch                  # fixes not yet in a Mesa release
     ├── test-mesa.c              # check(): OpenGL and Vulkan, as a game opens them
     ├── shaderdb-baseline.txt    # shader-db numbers of the last release
     └── keys/pgp/                # Mesa and LLVM release managers' keys
-    ├── *.patch                  # fixes not yet in a Mesa release
 ```
 
 ---

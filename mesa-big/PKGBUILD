@@ -6,14 +6,15 @@
 #
 #   - Split as Arch and Manjaro split mesa, each package holding the same
 #     files as the one it replaces (vulkan-intel-big for vulkan-intel, and so
-#     on). Installing mesa removes only mesa-big: the Vulkan drivers stay, so
+#     on), except the drivers left out below and the intel-nullhw layer.
+#     Installing mesa removes only mesa-big: the Vulkan drivers stay, so
 #     whatever needs vulkan-swrast or a vulkan-driver keeps working, and each
 #     can then be swapped for Manjaro's on its own. mesa-big depends on every
 #     -big Vulkan package, so installing or upgrading it brings them all,
 #     except lavapipe: it depends on vulkan-swrast, which Manjaro's package
 #     satisfies too, since systems that installed mesa-big before it had
-#     lavapipe still hold Manjaro's and pacman's conflict prompt defaults to no.
-#     The Vulkan drivers do not use libgallium: any mix of the two works.
+#     lavapipe still hold Manjaro's and pacman's conflict prompt defaults to
+#     no. The Vulkan drivers do not use libgallium: any mix of the two works.
 #
 #   - The 32-bit packages (lib32-mesa-big and lib32-vulkan-*-big, for Steam
 #     and Wine) come from the same run: the same Mesa and drivers built again
@@ -130,7 +131,8 @@ source=(
 # (see the README). The CI does not import keys, so the build itself does not
 # download the signatures.
 
-# Rust crates for NVK, used as Meson subprojects
+# Rust crates for NVK, used as Meson subprojects; watch_mesa.py writes the list
+# from the release's subprojects/*-rs.wrap.
 # shellcheck disable=SC2190
 declare -A _crates=(
   bitflags         2.9.1
@@ -165,13 +167,6 @@ declare -A _crates=(
   zerocopy         0.8.13
   zerocopy-derive  0.8.13
 )
-
-# Used to generate the above table
-_gencrates() {
-  grep '^source_url' subprojects/*-rs.wrap | \
-    sed -r 's|.*crates/([^/]+)/([0-9.]+)/download|\1 \2|' | \
-    column -t -S 2 | sed 's/^/  /'
-}
 
 for _crate in "${!_crates[@]}"; do
   _ver="${_crates[$_crate]}"
@@ -402,6 +397,7 @@ _shaderdb_summary() { # gpu file
 _shaderdb_compare() { # summary-file
   local baseline=$startdir/shaderdb-baseline.txt
   [[ -f $baseline ]] || { warning "no shaderdb-baseline.txt to compare with"; return 0; }
+  rm -f "$srcdir/shaderdb-warnings.txt"
   awk -v warnings="$srcdir/shaderdb-warnings.txt" '
     function load(line, into,   f, i, kv) {
       split(line, f, " ")
@@ -415,6 +411,8 @@ _shaderdb_compare() { # summary-file
         split(k, gm, " ")
         if (gm[2] == "shaders") bad = now[k] < base[k]
         else bad = now[k] > base[k] * 1.02 || (gm[2] ~ /spill|fill/ && now[k] > base[k])
+        # Down to 0: more likely a statistic Mesa renamed than a gain.
+        if (now[k] == 0 && base[k] > 0) bad = 1
         if (bad) printf "%s %s: %s -> %s\n", gm[1], gm[2], base[k], now[k] > warnings
       }
     }' "$baseline" "$1"
@@ -456,7 +454,7 @@ check() {
   #    test-mesa.c opens OpenGL through EGL, and Vulkan, on the CPU and on
   #    simulated GPUs (Mesa's drm-shim). Each driver must load and report
   #    this version. The outputs are kept in $srcdir.
-  local version="Mesa $pkgver-big$pkgrel" bits root out gpu compiled
+  local version="Mesa $pkgver-big$pkgrel" bits root out gpu summary compiled
   local gpu_shim gpu_env renderer
   local -a env gpu_vars
   local -A shim=([amd]=libamdgpu_noop_drm_shim.so [intel]=libintel_noop_drm_shim.so)
@@ -525,6 +523,7 @@ EOF
   #    command-line CFLAGS would override.
   _check_root 64
   CFLAGS="-O2 -I$root/usr/include" LDFLAGS="-L$lib" make -C shader-db run
+  local -A floor=([amd]=8000 [intel]=11000)
   : > "$srcdir/shaderdb-summary.metrics"
   for gpu in amd intel; do
     out=$srcdir/check-shaderdb-$gpu.txt
@@ -532,12 +531,16 @@ EOF
           ./run -j "$_jobs" shaders > "$out" 2>&1); then
       echo "shader-db failed on a simulated $gpu GPU:"; tail -20 "$out"; return 1
     fi
-    compiled=$(awk '/took .* seconds and compiled/ { n += $8 } END { print n + 0 }' "$out")
-    echo "shader-db, simulated $gpu GPU: $compiled shaders compiled"
-    if (( compiled < 8000 )); then
+    # Counted from the driver's own statistics: shader-db counts the shaders
+    # that failed too, and exits with 0. Intel's has a line per variant, a
+    # number Mesa may lower with every shader compiled: its floor leaves room.
+    summary=$(_shaderdb_summary "$gpu" "$out")
+    echo "$summary" | tee -a "$srcdir/shaderdb-summary.metrics"
+    compiled=${summary#*shaders=}
+    compiled=${compiled%% *}
+    if (( compiled < floor[$gpu] )); then
       echo "too few shaders compiled on a simulated $gpu GPU"; tail -20 "$out"; return 1
     fi
-    _shaderdb_summary "$gpu" "$out" | tee -a "$srcdir/shaderdb-summary.metrics"
   done
   _shaderdb_compare "$srcdir/shaderdb-summary.metrics"
 }

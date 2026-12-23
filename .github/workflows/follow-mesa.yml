@@ -1,8 +1,8 @@
 name: 🧊 Follow Mesa and LLVM
 
 # Moves mesa-big, its 64- and 32-bit packages, to each new stable Mesa
-# release (the .0 of a new series included) and each new LLVM release of the
-# same major: checks the tarballs' signatures with mesa-big/keys/pgp,
+# release (the .0 of a new series included), and with it to the newest LLVM
+# of the same major: checks the tarballs' signatures with mesa-big/keys/pgp,
 # regenerates the NVK crate list and the checksums, then commits. A new
 # spirv-tools or lib32-spirv-tools in Manjaro stable rebuilds instead
 # (pkgrel + 1). It builds nothing itself: it starts the build watcher, which
@@ -93,7 +93,7 @@ jobs:
           git add mesa-big/PKGBUILD
           jq -r '
             if .status == "bumped" then
-              "⬆️ mesa-big: Mesa \(.from_mesa) → \(.mesa // .from_mesa), LLVM \(.from_llvm) → \(.llvm // .from_llvm)\n\n" +
+              "⬆️ mesa-big: Mesa \(.from_mesa) → \(.mesa), LLVM \(.from_llvm) → \(.llvm // .from_llvm)\n\n" +
               "Updated by the Mesa watcher: both tarballs carry a good signature\n" +
               "from mesa-big/keys/pgp; crate list and checksums regenerated.\n" +
               "Packages: \(.version)."

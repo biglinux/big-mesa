@@ -139,17 +139,6 @@ class TestApply(unittest.TestCase):
         self.assertEqual(watch_mesa.value(text, "_venusver"), "1.2.0")
         self.assertEqual(self.bash_check(text), "ok")
 
-    def test_llvm_alone_raises_pkgrel(self):
-        # Mesa 26.2.6 with LLVM 23.1.5 went out as 26.2.6-1 again, the version
-        # already published, and was never built.
-        before = read()
-        plan = watch_mesa.plan_follow(before, [current("pkgver")], [newer_llvm()], spirv_now())
-        self.assertIsNone(plan["mesa"])
-        text = watch_mesa.apply_follow(before, plan, spirv_now())
-        self.assertEqual(watch_mesa.value(text, "pkgver"), current("pkgver"))
-        self.assertEqual(watch_mesa.value(text, "_llvmver"), newer_llvm())
-        self.assertEqual(watch_mesa.value(text, "pkgrel"), str(int(current("pkgrel")) + 1))
-
     def test_rebuild_records_spirv_tools(self):
         spirv = dict(spirv_now(), **{"lib32-spirv-tools": "1:9.9.9-1"})
         before = read()
@@ -393,6 +382,13 @@ class TestFollow(unittest.TestCase):
     def test_missing_spirv_tools_refused(self):
         del self.spirv["lib32-spirv-tools"]
         self.assert_refused()
+
+    def test_llvm_waits_for_mesa(self):
+        self.llvm.append({"tag_name": f"llvmorg-{newer_llvm()}"})
+        self.follow()
+        with open(os.path.join(self.root, "follow.json"), encoding="utf-8") as source:
+            self.assertEqual(json.load(source)["status"], "none")
+        self.assertEqual(watch_mesa.read_pkgbuild(self.root), read())
 
     def test_new_spirv_tools_rebuilds(self):
         self.spirv["spirv-tools"] = "1:9.9.9-1"

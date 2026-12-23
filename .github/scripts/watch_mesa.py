@@ -6,13 +6,13 @@ jobs, as the big-kernel watchers do:
 
 follow    Runs in the build image. Moves the PKGBUILD to the newest stable
           Mesa release at archive.mesa3d.org (the .0 of a new series
-          included) and the newest LLVM release of the same major; checks
-          both tarballs' signatures with the keys in mesa-big/keys/pgp,
-          regenerates the NVK crate list from the new Mesa and the checksums
-          (makepkg -g). Without a new release, a new spirv-tools or
-          lib32-spirv-tools in Manjaro stable (their library has no versioned
-          soname) bumps pkgrel instead. A new LLVM major is left to a
-          person: Mesa may not support it yet.
+          included), and with it to the newest LLVM release of the same
+          major; checks both tarballs' signatures with the keys in
+          mesa-big/keys/pgp, regenerates the NVK crate list from the new Mesa
+          and the checksums (makepkg -g). Without a new Mesa, a new
+          spirv-tools or lib32-spirv-tools in Manjaro stable (their library
+          has no versioned soname) bumps pkgrel instead. A new LLVM major is
+          left to a person: Mesa may not support it yet.
 
 dispatch  Sends the PKGBUILD to be built for testing while it is ahead of
           what biglinux-testing has, up to three attempts per version, as
@@ -234,6 +234,9 @@ def plan_follow(text, mesa_versions, llvm_versions, spirv):
     spirv: {Manjaro package: its version}. Returns a dict: mesa / llvm (new
     versions or None), rebuild (the spirv-tools packages that moved),
     llvm_major (a later LLVM major left to a person, or None).
+
+    A new LLVM waits for the next Mesa: every rebuild discards the users'
+    shader caches, and only the software drivers run LLVM.
     """
     current_mesa = value(text, "pkgver")
     current_llvm = value(text, "_llvmver")
@@ -247,7 +250,7 @@ def plan_follow(text, mesa_versions, llvm_versions, spirv):
         "from_mesa": current_mesa,
         "from_llvm": current_llvm,
         "mesa": newer_mesa[-1] if newer_mesa else None,
-        "llvm": llvm,
+        "llvm": llvm if newer_mesa else None,
         "llvm_major": llvm_major,
         "rebuild": rebuild,
     }
@@ -255,17 +258,11 @@ def plan_follow(text, mesa_versions, llvm_versions, spirv):
 
 def apply_follow(text, plan, spirv, crates=None, venus=None):
     """The updated PKGBUILD text (checksums still to be regenerated)."""
-    if plan["mesa"] or plan["llvm"]:
-        if plan["mesa"]:
-            text = set_value(text, "pkgver", plan["mesa"])
+    if plan["mesa"]:
+        text = set_value(text, "pkgver", plan["mesa"])
+        text = set_value(text, "pkgrel", "1")
         if plan["llvm"]:
             text = set_value(text, "_llvmver", plan["llvm"])
-        # A new LLVM alone keeps pkgver: without a higher pkgrel the build
-        # would carry the version already published, and be skipped.
-        if plan["mesa"]:
-            text = set_value(text, "pkgrel", "1")
-        else:
-            text = set_value(text, "pkgrel", str(int(value(text, "pkgrel")) + 1))
         if crates:
             text = replace_array(text, "declare -A _crates", render_crates(crates))
         if venus:
@@ -341,9 +338,9 @@ def follow(root, cache, result_path):
     plan = plan_follow(text, mesa_versions, llvm_versions, spirv)
     status = "none"
     crates = venus = None
-    if plan["mesa"] or plan["llvm"]:
+    if plan["mesa"]:
         os.makedirs(cache, exist_ok=True)
-        mesa = plan["mesa"] or plan["from_mesa"]
+        mesa = plan["mesa"]
         llvm = plan["llvm"] or plan["from_llvm"]
         keys = os.path.join(root, KEYS)
         for url in (MESA_TARBALL.format(version=mesa), LLVM_TARBALL.format(version=llvm)):

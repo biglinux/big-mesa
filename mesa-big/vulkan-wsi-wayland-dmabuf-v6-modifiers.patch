@@ -1,0 +1,35 @@
+From 126387e2e356f22ec976dfae5dc1c7fe36d0dd07 Mon Sep 17 00:00:00 2001
+From: Erhan Bilgili <erhan.bilgili@gmail.com>
+Date: Wed, 9 Dec 2026 21:33:20 +0100
+Subject: [PATCH] vulkan/wsi/wayland: Use surface modifiers with linux-dmabuf
+ v6
+
+Version 6 omits main_device. Only require it for older feedback so
+swapchain creation and suboptimal reporting use the preferred modifiers.
+
+Fixes: 66b64b1b0413 ("vulkan/wsi/wayland: Support wl-dmabuf v6")
+Reviewed-by: Xaver Hugl <xaver.hugl@kde.org>
+---
+ src/vulkan/wsi/wsi_common_wayland.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/vulkan/wsi/wsi_common_wayland.c b/src/vulkan/wsi/wsi_common_wayland.c
+index 1d69e0b55c4d..6ae0e3ab3a75 100644
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -2406,8 +2406,10 @@ pick_format_from_surface_dmabuf_feedback(struct wsi_wl_surface *wsi_wl_surface,
+ {
+    struct wsi_wl_format *f = NULL;
+ 
+-   /* If the main_device was not advertised, we don't have valid feedback */
+-   if (wsi_wl_surface->dmabuf_feedback.main_device == 0)
++   /* Version 6 advertises sampling devices in the tranches. */
++   if (wsi_wl_surface->dmabuf_feedback.main_device == 0 &&
++       zwp_linux_dmabuf_feedback_v1_get_version(wsi_wl_surface->wl_dmabuf_feedback) <
++          ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING_SINCE_VERSION)
+       return NULL;
+ 
+    util_dynarray_foreach(&wsi_wl_surface->dmabuf_feedback.tranches,
+-- 
+GitLab
+

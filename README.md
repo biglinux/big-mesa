@@ -40,6 +40,7 @@ new Vulkan extensions sooner. Manjaro's `mesa` can take its place at any time
 |---|---|
 | **Mesa** | [archive.mesa3d.org](https://archive.mesa3d.org), latest stable release, pinned by checksum |
 | **LLVM** | [llvm-project](https://github.com/llvm/llvm-project/releases) stable release, built here and linked in statically |
+| **Patches** | Two fixes still under review in Mesa ([47375](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47375), [47376](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47376)), so that Wayland programs use the buffer layouts Plasma 6.8 asks for |
 | **Shader test set** | [shader-db](https://gitlab.freedesktop.org/mesa/shader-db), real shaders from games and apps |
 
 | Drivers | |
@@ -227,6 +228,8 @@ when Manjaro moves either, the watcher rebuilds (`pkgrel + 1`).
 - **A failed update** (a download, a signature, the checksums, the push) also
   opens an issue. A bad signature means a tarball not signed by a known release
   manager, or a key that expired or was revoked: find out why before adding or
+- **A patch Mesa has taken in:** the build skips it with a warning; delete the
+  file and its line in `source`. One that no longer applies fails the build.
   renewing any key in `keys/pgp`.
 - **Moving a release from testing to stable.**
 - **The shader-db baseline:** once a release is published, copy the
@@ -281,6 +284,7 @@ mesa-big/
     ├── test-mesa.c              # check(): OpenGL and Vulkan, as a game opens them
     ├── shaderdb-baseline.txt    # shader-db numbers of the last release
     └── keys/pgp/                # Mesa and LLVM release managers' keys
+    ├── *.patch                  # fixes not yet in a Mesa release
 ```
 
 ---

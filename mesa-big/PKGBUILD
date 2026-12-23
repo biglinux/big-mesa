@@ -73,7 +73,7 @@ pkgname=(
   lib32-vulkan-mesa-layers-big
 )
 pkgver=26.3.3
-pkgrel=1
+pkgrel=2
 _llvmver=23.1.8
 # spirv-tools and lib32-spirv-tools from Manjaro stable this was built
 # against: their library has no versioned soname, so the watcher rebuilds
@@ -125,6 +125,11 @@ source=(
   # venus (virtio Vulkan) is built against it; Mesa would clone it, downloads are off.
   "venus-protocol::git+https://gitlab.freedesktop.org/virgl/venus-protocol.git#tag=v$_venusver"
   test-mesa.c
+  # KWin 6.8 speaks linux-dmabuf v6, which has no main_device; without it Mesa
+  # ignores the buffer layouts KWin prefers, such as those the display scans
+  # out directly (merge requests 47375 and 47376).
+  egl-wayland-dmabuf-v6-modifiers.patch
+  vulkan-wsi-wayland-dmabuf-v6-modifiers.patch
 )
 # The Mesa and LLVM tarballs are pinned by checksum. Their release managers'
 # keys are in keys/pgp/: check the .sig with them before updating a checksum
@@ -180,6 +185,8 @@ sha256sums=('36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025'
             '81a1b28dee87d96f676bd57286297e0552fa4670fdf4723136853316ed5c516b'
             '04c974767429b93fc79050d177b81a309b9e3c7b0fc67651ca6c9d780aa47d9e'
             '5edf46d1067e6c96de953ae71676d8d7874802a3bf50783e476c29d5b6d96478'
+            'a9fd728f6f768a847a2bbab78f4263c9dddd09d9e528353271f0b4da61f4bd03'
+            'a3090bc89afc422daad4fc4448c96a3a89f2996e684f89be8c0581b197c737cc'
             'b8aa498d22c9bbaf482329839bc5620c46be275a19a812e9a22a2b07529a642a'
             '67914ab451f3bfd2e69e5e9d2ef3858484e7074d63f204fd166ec391b54de21d'
             'ed646292ffc8188ef8ea4d1e0e0150fb15a5c2e12ad9b8fc191ae7a8a7f3c4b9'
@@ -219,6 +226,16 @@ prepare() {
   # Where Mesa's venus-protocol.wrap would have cloned it.
   rm -rf subprojects/venus-protocol-$_venusver
   cp -a ../venus-protocol subprojects/venus-protocol-$_venusver
+
+  local patch
+  for patch in ../*-dmabuf-v6-modifiers.patch; do
+    # Already in this release: the update goes on, and the patch can be deleted.
+    if patch -Rsfp1 --dry-run -i "$patch" >/dev/null; then
+      warning "${patch##*/} is part of Mesa $pkgver: remove it from the PKGBUILD"
+    else
+      patch -Np1 -i "$patch"
+    fi
+  done
 }
 
 # Parallel jobs: all CPUs by default (the CI). MESA_BIG_JOBS=4 keeps a local

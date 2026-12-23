@@ -80,9 +80,8 @@ def fetch(url):
     # Package servers may refuse urllib's default User-Agent.
     headers = {"User-Agent": USER_AGENT}
     # Without a token the GitHub API allows 60 requests an hour per address,
-    # shared by every job on the runner's address: 2026-11-19 the LLVM
-    # release list came back "403 rate limit exceeded". With the job's own
-    # token the limit is the repository's.
+    # which every job on the runner's address shares. With the job's own token
+    # the limit is the repository's.
     token = os.environ.get("GITHUB_TOKEN")
     if token and url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {token}"
@@ -90,8 +89,6 @@ def fetch(url):
     with urllib.request.urlopen(request, timeout=300) as response:
         return response.read()
 
-
-# --- PKGBUILD ----------------------------------------------------------------
 
 def value(text, key):
     match = re.search(rf"^{key}=(\S+)\s*$", text, re.MULTILINE)
@@ -101,7 +98,10 @@ def value(text, key):
 
 
 def set_value(text, key, new):
-    updated, count = re.subn(rf"^{key}=\S+\s*$", f"{key}={new}", text, count=1, flags=re.MULTILINE)
+    # bash runs the PKGBUILD, and some versions come from unsigned databases.
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.:_+~-]*", new):
+        raise PkgbuildError(f"{key}: not a version: {new!r}")
+    updated, count = re.subn(rf"^{key}=\S+[ \t]*$", f"{key}={new}", text, count=1, flags=re.MULTILINE)
     if count != 1:
         raise PkgbuildError(f"no literal {key}= to set")
     return updated
@@ -131,8 +131,6 @@ def published_key(version):
     pkgver, _, pkgrel = version.rpartition("-")
     return version_key(pkgver), int(pkgrel or 0)
 
-
-# --- Upstream ----------------------------------------------------------------
 
 def mesa_releases(listing):
     """Stable Mesa versions in the archive's index page (no release candidates)."""
@@ -167,10 +165,12 @@ def crates_from_tarball(path):
         for member in archive:
             if not re.fullmatch(r"[^/]+/subprojects/[^/]+-rs\.wrap", member.name):
                 continue
-            for line in archive.extractfile(member).read().decode().splitlines():
-                match = re.match(r"\s*source_url\s*=.*crates/([^/]+)/([0-9.]+)/download", line)
-                if match:
-                    crates[match.group(1)] = match.group(2)
+            wrap = archive.extractfile(member).read().decode()
+            match = re.search(r"^\s*source_url\s*=.*/crates/([\w-]+)/([0-9][\w.+-]*)/download\s*$",
+                              wrap, re.MULTILINE | re.ASCII)
+            if not match:
+                raise PkgbuildError(f"{path}: no crate in {member.name}")
+            crates[match.group(1)] = match.group(2)
     if not crates:
         raise PkgbuildError(f"{path}: no subprojects/*-rs.wrap with a crate")
     return crates
@@ -227,8 +227,6 @@ def database_versions(data):
                 versions[fields["NAME"]] = fields["VERSION"]
     return versions
 
-
-# --- follow ------------------------------------------------------------------
 
 def plan_follow(text, mesa_versions, llvm_versions, spirv):
     """What to change, from the PKGBUILD and what upstream and Manjaro have.
@@ -288,9 +286,11 @@ def verify_signature(path, signature, keys):
         subprocess.run(["gpg", "--batch", "--quiet", "--import", *key_files], env=env, check=True,
                        capture_output=True)
         result = subprocess.run(["gpg", "--batch", "--status-fd", "1", "--verify", signature, path],
-                                env=env, capture_output=True, text=True)
-    if result.returncode != 0 or "[GNUPG:] VALIDSIG" not in result.stdout:
-        raise PkgbuildError(f"{os.path.basename(path)}: bad or unknown signature\n{result.stderr.strip()}")
+                                check=False, env=env, capture_output=True, text=True)
+    # Not VALIDSIG, which a revoked or expired key's signature gets too, with status 0.
+    if result.returncode != 0 or not re.search(r"^\[GNUPG:\] GOODSIG ", result.stdout, re.MULTILINE):
+        raise PkgbuildError(f"{os.path.basename(path)}: bad signature, or its key is unknown, revoked or "
+                            f"expired\n{result.stderr.strip()}")
 
 
 def download(url, directory):
@@ -307,7 +307,7 @@ def download(url, directory):
 def regenerate_sums(root, srcdest):
     """makepkg -g in the package directory, the downloads kept in srcdest."""
     pkgdir = os.path.join(root, DIRECTORY)
-    result = subprocess.run(["makepkg", "-g"], cwd=pkgdir, capture_output=True, text=True,
+    result = subprocess.run(["makepkg", "-g"], check=False, cwd=pkgdir, capture_output=True, text=True,
                             env=dict(os.environ, SRCDEST=os.path.abspath(srcdest)))
     if result.returncode != 0 or "sha256sums=(" not in result.stdout:
         raise PkgbuildError(f"{DIRECTORY}: makepkg -g failed\n{result.stderr[-2000:]}")
@@ -328,6 +328,10 @@ def follow(root, cache, result_path):
     text = read_pkgbuild(root)
     mesa_versions = mesa_releases(fetch(MESA_ARCHIVE).decode())
     llvm_versions = llvm_releases(json.loads(fetch(LLVM_RELEASES)))
+    # A page that changed its format would read as "nothing new" on every run.
+    for name, versions in (("Mesa", mesa_versions), ("LLVM", llvm_versions)):
+        if not versions:
+            raise PkgbuildError(f"no {name} release found upstream")
     spirv = {}
     for package in SPIRV_TOOLS.values():
         spirv[package] = database_versions(fetch(MANJARO_DBS[package])).get(package)
@@ -365,13 +369,13 @@ def follow(root, cache, result_path):
     log(json.dumps(result, indent=2))
 
 
-# --- dispatch ----------------------------------------------------------------
-
 # As in big-kernel: most failed builds are the network, so a version that
 # does not publish is sent again RETRY_AFTER after the last attempt, up to
 # MAX_ATTEMPTS. A build still queued or running is never sent again.
 MAX_ATTEMPTS = 3
 RETRY_AFTER = 30 * 60
+# Where build-mesa.yml takes DISPATCH_TOKEN from, the first one set.
+TOKEN_SECRETS = "the organization's secret WEBHOOK_TOKEN, or without it the repository's DISPATCH_TOKEN"
 
 
 def behind(text, published):
@@ -456,10 +460,9 @@ def check_token(token, request=None):
         request(f"https://api.github.com/repos/{WORKFLOW_REPOSITORY}", token)
     except urllib.error.HTTPError as error:
         if error.code == 401:
-            raise SystemExit("DISPATCH_TOKEN was revoked or has expired: create a new one "
-                             "(see the README) and save it in the repository's secrets") from error
+            raise SystemExit(f"the dispatch token was revoked or has expired: renew {TOKEN_SECRETS}") from error
         raise
-    log(f"DISPATCH_TOKEN: accepted by GitHub, reaches {WORKFLOW_REPOSITORY}")
+    log(f"dispatch token: accepted by GitHub, reaches {WORKFLOW_REPOSITORY}")
 
 
 def building(token):
@@ -473,12 +476,34 @@ def building(token):
     return names
 
 
+def read_state(path):
+    try:
+        with open(path, encoding="utf-8") as source:
+            return json.load(source)
+    except FileNotFoundError:
+        return {}
+    except ValueError as error:
+        # Only the attempts are lost: refusing would stop every later run too.
+        log(f"{path}: damaged, attempts counted from zero ({error})")
+        return {}
+
+
 def save_state(path, state):
     with open(path, "w", encoding="utf-8") as out:
         json.dump(state, out, indent=2, sort_keys=True)
 
 
 def dispatch_behind(root, state_path, dry_run=False, force=False):
+    token = os.environ.get("DISPATCH_TOKEN", "")
+    if token:
+        check_token(token)
+    elif not dry_run:
+        raise SystemExit(f"no dispatch token: set {TOKEN_SECRETS}")
+    # A build takes hours, longer than RETRY_AFTER: while it runs, it has
+    # neither failed nor is it sent again. Asked before the databases, or a build
+    # published in between would look neither running nor published.
+    active = building(token) if token else set()
+
     text = read_pkgbuild(root)
     published = {}
     for url in TESTING_VIEW:
@@ -487,14 +512,13 @@ def dispatch_behind(root, state_path, dry_run=False, force=False):
     for name in PUBLISHED:
         log(f"{name}: PKGBUILD {package_version(text)}, testing has {published.get(name, 'nothing')}")
 
-    try:
-        with open(state_path, encoding="utf-8") as source:
-            state = json.load(source)
-    except (OSError, ValueError):
-        state = {}
+    state = read_state(state_path)
     todo, given_up = pending(builds, state, force)
     newly_given_up = []
     for build in given_up:
+        if build[0] in active:
+            log(f"{build[0]} {build[1]}: attempt {MAX_ATTEMPTS} of {MAX_ATTEMPTS} is still running")
+            continue
         key = state_key(*build)
         log(f"{build[0]} {build[1]}: still not published after {MAX_ATTEMPTS} attempts, given up")
         if not attempt(state, key)[2]:
@@ -502,10 +526,6 @@ def dispatch_behind(root, state_path, dry_run=False, force=False):
             if not dry_run:
                 state[key] = dict(state[key], gave_up=True)
 
-    token = os.environ.get("DISPATCH_TOKEN", "")
-    if token:
-        check_token(token)
-    active = building(token) if todo and not dry_run else set()
     dispatched = 0
     for directory, expected in todo:
         if directory in active:
@@ -515,8 +535,6 @@ def dispatch_behind(root, state_path, dry_run=False, force=False):
         if dry_run:
             log(f"would dispatch {directory} {expected}: {json.dumps(body['client_payload'])}")
             continue
-        if not token:
-            raise SystemExit("DISPATCH_TOKEN is not set")
         key = state_key(directory, expected)
         attempts = 1 if force else attempt(state, key)[0] + 1
         status, _data = github(f"https://api.github.com/repos/{WORKFLOW_REPOSITORY}/dispatches", token, body)

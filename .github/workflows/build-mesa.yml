@@ -2,12 +2,13 @@ name: 🔎 Build what testing lacks
 
 # Sends mesa-big, whose PKGBUILD builds the 64- and 32-bit packages, to be
 # built for testing whenever it is ahead of what biglinux-testing has: a new
-# release committed by the Mesa watcher, or a change made by hand. A build
-# that does not get published is sent again after half an hour, up to three
-# attempts in all.
+# release committed by the Mesa watcher, which starts this workflow, or a
+# change made by hand. A build that does not get published is sent again by a
+# later scheduled run, up to three attempts in all.
 # See .github/scripts/watch_mesa.py.
 
 on:
+  # GitHub delays this schedule, often by hours.
   schedule:
     - cron: "*/30 * * * *"
   push:
@@ -39,7 +40,7 @@ jobs:
       group: build-mesa
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -47,7 +48,7 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -v
 
       - name: Restore dispatch state
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: watch-state.json
           key: watch-state-${{ github.run_id }}-${{ github.run_attempt }}
@@ -64,7 +65,7 @@ jobs:
 
       - name: Save dispatch state
         if: always()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: watch-state.json
           key: watch-state-${{ github.run_id }}-${{ github.run_attempt }}

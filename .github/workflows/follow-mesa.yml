@@ -5,8 +5,9 @@ name: 🧊 Follow Mesa and LLVM
 # same major: checks the tarballs' signatures with mesa-big/keys/pgp,
 # regenerates the NVK crate list and the checksums, then commits. A new
 # spirv-tools or lib32-spirv-tools in Manjaro stable rebuilds instead
-# (pkgrel + 1). It builds nothing itself: the build watcher sees the PKGBUILD
-# ahead of testing and sends it to be built, where check() is the gate.
+# (pkgrel + 1). It builds nothing itself: it starts the build watcher, which
+# sees the PKGBUILD ahead of testing and sends it to be built, where check()
+# is the gate.
 #
 # A new LLVM major, or a run that fails, opens an issue: those are for a
 # person. So is moving testing to stable. See .github/scripts/watch_mesa.py.
@@ -28,6 +29,8 @@ concurrency:
 permissions:
   contents: write
   issues: write
+  # To start build-mesa.yml: a push with the job's token starts no workflow.
+  actions: write
 
 jobs:
   follow:
@@ -38,7 +41,7 @@ jobs:
       # Pinned by digest, the same image build-package pins: move them together.
       image: talesam/community-build@sha256:49a9fd03f5939c9fc2cec1ece6878b3a0bd7611f15fe43a48cef02cffc1995a4
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The update is pushed with the job's token.
           persist-credentials: true
@@ -52,7 +55,7 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -v
 
       - name: Restore downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mesa-cache
           key: mesa-cache-${{ hashFiles('mesa-big/PKGBUILD') }}
@@ -60,6 +63,8 @@ jobs:
 
       - name: Update to the newest releases
         id: follow
+        # Below the job's limit, which would cancel the run and report nothing.
+        timeout-minutes: 45
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -80,6 +85,7 @@ jobs:
       # Commits happen only from the default branch, the one the build
       # service checks out; a run on another branch only reports.
       - name: Commit the update
+        id: commit
         if: (steps.follow.outputs.status == 'bumped' || steps.follow.outputs.status == 'rebuilt') && !inputs.dry_run && github.ref_name == github.event.repository.default_branch
         run: |
           git config user.name "github-actions[bot]"
@@ -99,23 +105,33 @@ jobs:
           git commit -F "$RUNNER_TEMP/message"
           git push origin "HEAD:${GITHUB_REF_NAME}"
 
+      - name: Start the build watcher
+        if: steps.commit.outcome == 'success'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner, repo: context.repo.repo,
+              workflow_id: 'build-mesa.yml', ref: context.ref,
+            });
+
       - name: Report what needs a person
         if: failure() || steps.follow.outputs.llvm_major != ''
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           LLVM_MAJOR: ${{ steps.follow.outputs.llvm_major }}
-          FAILED: ${{ steps.follow.outcome == 'failure' && 'yes' || '' }}
+          FAILED: ${{ job.status == 'failure' && 'yes' || '' }}
         with:
           script: |
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             let title, body;
             if (process.env.FAILED) {
-              title = 'mesa-big: the watcher could not update to a new release';
+              title = 'mesa-big: the Mesa watcher failed';
               body = [
-                'The Mesa watcher failed while updating the PKGBUILD (a download,',
-                'a signature, the crate list or the checksums); nothing was committed.',
-                'A bad signature means a tarball not signed by a key in mesa-big/keys/pgp:',
-                'check where it came from before adding any key.',
+                'The Mesa watcher failed (its tests, a download, a signature, the crate',
+                'list, the checksums, the push or starting the build); the run says where.',
+                'A bad signature means a tarball not signed by a valid key in mesa-big/keys/pgp:',
+                'check where it came from before adding or renewing any key.',
                 '',
                 `Run: ${run}`,
               ].join('\n');
@@ -125,23 +141,30 @@ jobs:
                 `LLVM ${process.env.LLVM_MAJOR} is a new major release; the watcher only follows the current major.`,
                 '',
                 'Check that the Mesa release supports it, then set `_llvmver` in',
-                'mesa-big/PKGBUILD and update the checksums.',
+                'mesa-big/PKGBUILD, raise `pkgrel` and update the checksums.',
                 '',
                 `Run: ${run}`,
               ].join('\n');
             } else {
               return;
             }
-            // One issue per problem: later runs do not open it again.
+            // One issue per title: a later failure, maybe another one, is added to it.
             const open = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner, repo: context.repo.repo, state: 'open',
             });
-            if (open.some(issue => issue.title === title)) {
+            const reported = open.find(issue => issue.title === title);
+            if (reported && !process.env.FAILED) {
               core.info(`already reported: ${title}`);
               return;
             }
             if (${{ inputs.dry_run || false }}) {
-              core.info(`dry run, would open: ${title}\n${body}`);
+              core.info(`dry run, would report: ${title}\n${body}`);
+              return;
+            }
+            if (reported) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo, issue_number: reported.number, body,
+              });
               return;
             }
             await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body });

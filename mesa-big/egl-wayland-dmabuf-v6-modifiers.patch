@@ -1,0 +1,47 @@
+From 74d0fe8abd2174bc9f2a3f94d39e2dd2ace9c859 Mon Sep 17 00:00:00 2001
+From: Erhan Bilgili <erhan.bilgili@gmail.com>
+Date: Wed, 9 Dec 2026 21:33:26 +0100
+Subject: [PATCH] egl/wayland: Use surface modifiers with linux-dmabuf v6
+
+Version 6 omits main_device. Only require it for older feedback so EGL
+can use the preferred modifiers and request scanout usage when offered.
+
+Fixes: 52a2538f06cd ("egl/wsi/wayland: Support wl-dmabuf v6")
+Co-authored-by: Xaver Hugl <xaver.hugl@kde.org>
+Reviewed-by: Xaver Hugl <xaver.hugl@kde.org>
+---
+ src/egl/drivers/dri2/platform_wayland.c | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/src/egl/drivers/dri2/platform_wayland.c b/src/egl/drivers/dri2/platform_wayland.c
+index ae2b7ec0c18d..6a37eb38529b 100644
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -1243,8 +1243,10 @@ create_dri_image_from_dmabuf_feedback(struct dri2_egl_surface *dri2_surf,
+ {
+    uint32_t flags;
+ 
+-   /* We don't have valid dma-buf feedback, so return */
+-   if (dri2_surf->dmabuf_feedback.main_device == 0)
++   /* Version 6 advertises sampling devices in the tranches. */
++   if (dri2_surf->dmabuf_feedback.main_device == 0 &&
++       zwp_linux_dmabuf_feedback_v1_get_version(dri2_surf->wl_dmabuf_feedback) <
++          ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING_SINCE_VERSION)
+       return;
+ 
+    /* Iterates through the dma-buf feedback to pick a new set of modifiers. The
+@@ -1253,10 +1255,7 @@ create_dri_image_from_dmabuf_feedback(struct dri2_egl_surface *dri2_surf,
+     * specify the target device in order to make the render device try its best
+     * to allocate memory that can be directly scanned out by the KMS device. But
+     * in the future this may change (newer versions of
+-    * createImageWithModifiers). Also, we are safe to pick modifiers from
+-    * tranches whose target device differs from the main device, as compositors
+-    * do not expose (in dma-buf feedback tranches) formats/modifiers that are
+-    * incompatible with the main device. */
++    * createImageWithModifiers). */
+    util_dynarray_foreach (&dri2_surf->dmabuf_feedback.tranches,
+                           struct dmabuf_feedback_tranche, tranche) {
+       flags = use_flags;
+-- 
+GitLab
+

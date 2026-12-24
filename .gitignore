@@ -4,4 +4,10 @@ mesa-big/pkg/
 mesa-big/*.tar.*
 mesa-big/*.pkg.tar.*
 mesa-big/*.sig
+mesa-big/shader-db/
+mesa-big/venus-protocol/
 __pycache__/
+# watch_mesa.py run by hand
+mesa-cache/
+follow.json
+watch-state.json

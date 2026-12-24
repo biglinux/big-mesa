@@ -6,14 +6,15 @@
 #
 #   - Split as Arch and Manjaro split mesa, each package holding the same
 #     files as the one it replaces (vulkan-intel-big for vulkan-intel, and so
-#     on). Installing mesa removes only mesa-big: the Vulkan drivers stay, so
+#     on), except the drivers left out below and the intel-nullhw layer.
+#     Installing mesa removes only mesa-big: the Vulkan drivers stay, so
 #     whatever needs vulkan-swrast or a vulkan-driver keeps working, and each
 #     can then be swapped for Manjaro's on its own. mesa-big depends on every
 #     -big Vulkan package, so installing or upgrading it brings them all,
 #     except lavapipe: it depends on vulkan-swrast, which Manjaro's package
 #     satisfies too, since systems that installed mesa-big before it had
-#     lavapipe still hold Manjaro's and pacman's conflict prompt defaults to no.
-#     The Vulkan drivers do not use libgallium: any mix of the two works.
+#     lavapipe still hold Manjaro's and pacman's conflict prompt defaults to
+#     no. The Vulkan drivers do not use libgallium: any mix of the two works.
 #
 #   - The 32-bit packages (lib32-mesa-big and lib32-vulkan-*-big, for Steam
 #     and Wine) come from the same run: the same Mesa and drivers built again
@@ -44,6 +45,13 @@
 #     whatever amd-use-llvm says (as of Mesa 26.2.5 and main on 2026-10-25).
 #     Being static, none of it ends up in the packages: the linker only takes
 #     what Mesa calls.
+#   - libdisplay-info too is built here and linked in: its soname changes with
+#     every minor release, and a Vulkan driver whose soname is gone does not
+#     load.
+#   - Without spirv-tools and lm_sensors, which only serve debugging: SPIR-V
+#     printed as text (RADV's hang reports still save the .spv files, which
+#     spirv-dis reads) and GALLIUM_HUD's hardware sensor graphs. An update of
+#     either library could stop the drivers from loading.
 #   - Virtual machines: amdgpu and Intel native contexts (the native drivers
 #     inside a guest), plus virgl and venus for hosts without them.
 #   - mesa-clc and the Intel precompiled-shader compiler (ray tracing) are
@@ -72,13 +80,9 @@ pkgname=(
   lib32-vulkan-mesa-layers-big
 )
 pkgver=26.3.3
-pkgrel=1
+pkgrel=2
 _llvmver=23.1.8
-# spirv-tools and lib32-spirv-tools from Manjaro stable this was built
-# against: their library has no versioned soname, so the watcher rebuilds
-# (pkgrel + 1) when either changes.
-_spirvtools=1:1.4.363.0-1
-_lib32_spirvtools=1:1.4.363.0-1
+_displayinfover=0.4.0
 _shaderdb=6ec450899fb1cb9d6d4829bbf864288c4e7a5dbb
 # venus-protocol, the Meson subproject venus is built against (Mesa's
 # subprojects/venus-protocol.wrap); the watcher reads it from each release.
@@ -88,15 +92,14 @@ url="https://www.mesa3d.org/"
 arch=('x86_64')
 license=('MIT AND BSD-3-Clause AND SGI-B-2.0' 'Apache-2.0 WITH LLVM-exception')
 depends=(
-  expat glibc libdisplay-info libdrm libelf libgcc libglvnd libpng libstdc++
-  libx11 libxcb libxext libxshmfence libxxf86vm lm_sensors python spirv-tools
-  systemd-libs vulkan-icd-loader wayland xcb-util-keysyms zlib zstd
+  expat glibc libdrm libelf libgcc libglvnd libpng libstdc++ libx11 libxcb
+  libxext libxshmfence libxxf86vm python systemd-libs vulkan-icd-loader
+  wayland xcb-util-keysyms zlib zstd
   # 32-bit
-  lib32-expat lib32-gcc-libs lib32-glibc lib32-libdisplay-info lib32-libdrm
-  lib32-libelf lib32-libglvnd lib32-libpng lib32-libx11 lib32-libxcb
-  lib32-libxext lib32-libxshmfence lib32-libxxf86vm lib32-lm_sensors
-  lib32-spirv-tools lib32-systemd lib32-vulkan-icd-loader lib32-wayland
-  lib32-xcb-util-keysyms lib32-zlib lib32-zstd
+  lib32-expat lib32-gcc-libs lib32-glibc lib32-libdrm lib32-libelf
+  lib32-libglvnd lib32-libpng lib32-libx11 lib32-libxcb lib32-libxext
+  lib32-libxshmfence lib32-libxxf86vm lib32-systemd lib32-vulkan-icd-loader
+  lib32-wayland lib32-xcb-util-keysyms lib32-zlib lib32-zstd
 )
 makedepends=(
   # Mesa
@@ -105,8 +108,10 @@ makedepends=(
   python-pycparser python-yaml rust rust-bindgen wayland-protocols xorgproto
   # Mesa, 32-bit
   lib32-libva lib32-libxrandr lib32-rust-libs
+  # libdisplay-info: the monitor vendors' names
+  hwdata
   # mesa-clc and the precompiled-shader compiler, built with the system LLVM
-  clang llvm spirv-llvm-translator
+  clang llvm spirv-llvm-translator spirv-tools
   # check(): test-mesa.c's Vulkan headers, and shader-db's runner
   git libepoxy vulkan-headers
 )
@@ -119,18 +124,25 @@ options=(
 source=(
   "https://archive.mesa3d.org/mesa-$pkgver.tar.xz"
   "https://github.com/llvm/llvm-project/releases/download/llvmorg-$_llvmver/llvm-project-$_llvmver.src.tar.xz"
+  "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/releases/$_displayinfover/downloads/libdisplay-info-$_displayinfover.tar.xz"
   # Real shaders from games and apps, compiled by check() on simulated GPUs.
   "git+https://gitlab.freedesktop.org/mesa/shader-db.git#commit=$_shaderdb"
   # venus (virtio Vulkan) is built against it; Mesa would clone it, downloads are off.
   "venus-protocol::git+https://gitlab.freedesktop.org/virgl/venus-protocol.git#tag=v$_venusver"
   test-mesa.c
+  # KWin 6.8 speaks linux-dmabuf v6, which has no main_device; without it Mesa
+  # ignores the buffer layouts KWin prefers, such as those the display scans
+  # out directly (merge requests 47375 and 47376).
+  egl-wayland-dmabuf-v6-modifiers.patch
+  vulkan-wsi-wayland-dmabuf-v6-modifiers.patch
 )
 # The Mesa and LLVM tarballs are pinned by checksum. Their release managers'
 # keys are in keys/pgp/: check the .sig with them before updating a checksum
 # (see the README). The CI does not import keys, so the build itself does not
 # download the signatures.
 
-# Rust crates for NVK, used as Meson subprojects
+# Rust crates for NVK, used as Meson subprojects; watch_mesa.py writes the list
+# from the release's subprojects/*-rs.wrap.
 # shellcheck disable=SC2190
 declare -A _crates=(
   bitflags         2.9.1
@@ -166,13 +178,6 @@ declare -A _crates=(
   zerocopy-derive  0.8.13
 )
 
-# Used to generate the above table
-_gencrates() {
-  grep '^source_url' subprojects/*-rs.wrap | \
-    sed -r 's|.*crates/([^/]+)/([0-9.]+)/download|\1 \2|' | \
-    column -t -S 2 | sed 's/^/  /'
-}
-
 for _crate in "${!_crates[@]}"; do
   _ver="${_crates[$_crate]}"
   source+=(
@@ -182,9 +187,12 @@ done
 
 sha256sums=('36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025'
             '3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433'
+            '43b180baa143e2035654759d84e2b2f5ee77d5fe817c423838c7fe59c0d68459'
             '81a1b28dee87d96f676bd57286297e0552fa4670fdf4723136853316ed5c516b'
             '04c974767429b93fc79050d177b81a309b9e3c7b0fc67651ca6c9d780aa47d9e'
             '5edf46d1067e6c96de953ae71676d8d7874802a3bf50783e476c29d5b6d96478'
+            'a9fd728f6f768a847a2bbab78f4263c9dddd09d9e528353271f0b4da61f4bd03'
+            'a3090bc89afc422daad4fc4448c96a3a89f2996e684f89be8c0581b197c737cc'
             'b8aa498d22c9bbaf482329839bc5620c46be275a19a812e9a22a2b07529a642a'
             '67914ab451f3bfd2e69e5e9d2ef3858484e7074d63f204fd166ec391b54de21d'
             'ed646292ffc8188ef8ea4d1e0e0150fb15a5c2e12ad9b8fc191ae7a8a7f3c4b9'
@@ -224,6 +232,17 @@ prepare() {
   # Where Mesa's venus-protocol.wrap would have cloned it.
   rm -rf subprojects/venus-protocol-$_venusver
   cp -a ../venus-protocol subprojects/venus-protocol-$_venusver
+
+  local patch
+  for patch in "${source[@]}"; do
+    [[ $patch == *.patch ]] || continue
+    # Already in this release: the update goes on, and the patch can be deleted.
+    if patch -Rsfp1 --dry-run -i "../$patch" >/dev/null; then
+      warning "$patch is part of Mesa $pkgver: remove it from the PKGBUILD"
+    else
+      patch -Np1 -i "../$patch"
+    fi
+  done
 }
 
 # Parallel jobs: all CPUs by default (the CI). MESA_BIG_JOBS=4 keeps a local
@@ -280,6 +299,17 @@ _build_llvm() { # 64|32
   rm -rf "build-llvm$1"
 }
 
+_build_displayinfo() { # 64|32
+  local -a cross=()
+  (( $1 == 32 )) && cross=(--cross-file lib32)
+  arch-meson libdisplay-info-$_displayinfover "build-displayinfo$1" "${cross[@]}" \
+    --prefix "$srcdir/displayinfo-static$1" \
+    --optimization 2 \
+    --default-library static
+  meson compile -C "build-displayinfo$1" -j "$_jobs"
+  meson install -C "build-displayinfo$1"
+}
+
 _build_tools() {
   # mesa-clc and the precompiled-shader compiler run only during the build,
   # so they use the system LLVM and clang; the drivers then use them.
@@ -307,6 +337,8 @@ build() {
   export MESON_PACKAGE_CACHE_DIR="$srcdir"
   _build_llvm 64
   _build_llvm 32
+  _build_displayinfo 64
+  _build_displayinfo 32
   _build_tools
 
   # Each build finds its LLVM through llvm-config: a native file for x86_64,
@@ -329,6 +361,7 @@ build() {
     -D html-docs=disabled
     -D libunwind=disabled
     -D llvm=enabled
+    -D lmsensors=disabled
     -D shared-llvm=disabled
     -D amd-use-llvm=false
     -D amdgpu-virtio=true
@@ -336,6 +369,7 @@ build() {
     -D mesa-clc=system
     -D precomp-compiler=system
     -D microsoft-clc=disabled
+    -D spirv-tools=disabled
     -D valgrind=disabled
     -D video-codecs=all
     -D vulkan-drivers=amd,intel,intel_hasvk,nouveau,virtio,swrast
@@ -346,10 +380,12 @@ build() {
     -D tools=drm-shim,intel
   )
   PATH="$srcdir/tools/usr/bin:$PATH" arch-meson mesa-$pkgver build64 "${meson_options[@]}" \
-    --native-file native-llvm.ini -D intel-rt=enabled
+    --native-file native-llvm.ini -D intel-rt=enabled \
+    -D pkg_config_path="$srcdir/displayinfo-static64/lib/pkgconfig"
   PATH="$srcdir/tools/usr/bin:$PATH" meson compile -C build64 -j "$_jobs"
   PATH="$srcdir/tools/usr/bin:$PATH" arch-meson mesa-$pkgver build32 "${meson_options[@]}" \
-    --cross-file lib32 --cross-file cross-llvm.ini -D intel-rt=disabled
+    --cross-file lib32 --cross-file cross-llvm.ini -D intel-rt=disabled \
+    -D pkg_config_path="$srcdir/displayinfo-static32/lib32/pkgconfig"
   PATH="$srcdir/tools/usr/bin:$PATH" meson compile -C build32 -j "$_jobs"
 }
 
@@ -386,13 +422,15 @@ _shaderdb_summary() { # gpu file
              if ($(i-1) == "Spilled" && $i == "VGPRs:") spilled += $(i+1)
            } }
          END { printf "amd shaders=%d code_size=%d vgprs=%d spilled_vgprs=%d\n", n, size, vgprs, spilled }' "$2" ;;
-    intel) awk '/ shader: [0-9]+ inst,/ { n++
+    # Jay names itself where brw prints its scheduler: only its shaders count.
+    intel | intel-xe2) awk -v gpu="$1" 'gpu == "intel-xe2" && !/ scheduled with mode jay,/ { next }
+           / shader: [0-9]+ inst,/ { n++
            for (i = 2; i <= NF; i++) {
              if ($i == "inst,") inst += $(i-1)
              if ($i == "cycles,") cycles += $(i-1)
              if ($i == "spills:fills,") { split($(i-1), sf, ":"); spills += sf[1]; fills += sf[2] }
            } }
-         END { printf "intel shaders=%d inst=%d cycles=%d spills=%d fills=%d\n", n, inst, cycles, spills, fills }' "$2" ;;
+         END { printf "%s shaders=%d inst=%d cycles=%d spills=%d fills=%d\n", gpu, n, inst, cycles, spills, fills }' "$2" ;;
   esac
 }
 
@@ -402,6 +440,7 @@ _shaderdb_summary() { # gpu file
 _shaderdb_compare() { # summary-file
   local baseline=$startdir/shaderdb-baseline.txt
   [[ -f $baseline ]] || { warning "no shaderdb-baseline.txt to compare with"; return 0; }
+  rm -f "$srcdir/shaderdb-warnings.txt"
   awk -v warnings="$srcdir/shaderdb-warnings.txt" '
     function load(line, into,   f, i, kv) {
       split(line, f, " ")
@@ -415,6 +454,8 @@ _shaderdb_compare() { # summary-file
         split(k, gm, " ")
         if (gm[2] == "shaders") bad = now[k] < base[k]
         else bad = now[k] > base[k] * 1.02 || (gm[2] ~ /spill|fill/ && now[k] > base[k])
+        # Down to 0: more likely a statistic Mesa renamed than a gain.
+        if (now[k] == 0 && base[k] > 0) bad = 1
         if (bad) printf "%s %s: %s -> %s\n", gm[1], gm[2], base[k], now[k] > warnings
       }
     }' "$baseline" "$1"
@@ -442,12 +483,12 @@ _check_root() { # 64|32
 }
 
 check() {
-  # 1. The point of the static LLVM: nothing in the packages may need
-  #    llvm-libs or lib32-llvm-libs.
-  local lib missing=0
+  # 1. Libraries whose updates would stop the drivers from loading: LLVM and
+  #    libdisplay-info are linked in, SPIRV-Tools and libsensors left out.
+  local lib linked missing=0
   while IFS= read -r lib; do
-    if ldd "$lib" 2>/dev/null | grep -q 'libLLVM'; then
-      echo "links libLLVM: $lib"; missing=1
+    if linked=$(ldd "$lib" 2>/dev/null | grep -oE '^\s*lib(LLVM|display-info|SPIRV-Tools|sensors)\S*'); then
+      echo "$lib links" $linked; missing=1
     fi
   done < <(find build64 build32 -name '*.so*' -type f)
   (( missing == 0 )) || return 1
@@ -456,7 +497,7 @@ check() {
   #    test-mesa.c opens OpenGL through EGL, and Vulkan, on the CPU and on
   #    simulated GPUs (Mesa's drm-shim). Each driver must load and report
   #    this version. The outputs are kept in $srcdir.
-  local version="Mesa $pkgver-big$pkgrel" bits root out gpu compiled
+  local version="Mesa $pkgver-big$pkgrel" bits root out gpu summary compiled
   local gpu_shim gpu_env renderer
   local -a env gpu_vars
   local -A shim=([amd]=libamdgpu_noop_drm_shim.so [intel]=libintel_noop_drm_shim.so)
@@ -525,19 +566,27 @@ EOF
   #    command-line CFLAGS would override.
   _check_root 64
   CFLAGS="-O2 -I$root/usr/include" LDFLAGS="-L$lib" make -C shader-db run
+  # Intel has two compilers: brw up to Xe (a simulated Skylake) and Jay from
+  # Xe2 on (a simulated Lunar Lake).
+  shim[intel-xe2]=${shim[intel]}
+  local -A platform=([intel]=skl [intel-xe2]=lnl) floor=([amd]=8000 [intel]=11000 [intel-xe2]=10000)
   : > "$srcdir/shaderdb-summary.metrics"
-  for gpu in amd intel; do
+  for gpu in amd intel intel-xe2; do
     out=$srcdir/check-shaderdb-$gpu.txt
     if ! (cd shader-db && env "${env[@]}" LD_PRELOAD="$lib/${shim[$gpu]}" \
-          ./run -j "$_jobs" shaders > "$out" 2>&1); then
+          INTEL_STUB_GPU_PLATFORM="${platform[$gpu]:-}" ./run -j "$_jobs" shaders > "$out" 2>&1); then
       echo "shader-db failed on a simulated $gpu GPU:"; tail -20 "$out"; return 1
     fi
-    compiled=$(awk '/took .* seconds and compiled/ { n += $8 } END { print n + 0 }' "$out")
-    echo "shader-db, simulated $gpu GPU: $compiled shaders compiled"
-    if (( compiled < 8000 )); then
+    # Counted from the driver's own statistics: shader-db counts the shaders
+    # that failed too, and exits with 0. Intel's has a line per variant, a
+    # number Mesa may lower with every shader compiled: its floor leaves room.
+    summary=$(_shaderdb_summary "$gpu" "$out")
+    echo "$summary" | tee -a "$srcdir/shaderdb-summary.metrics"
+    compiled=${summary#*shaders=}
+    compiled=${compiled%% *}
+    if (( compiled < floor[$gpu] )); then
       echo "too few shaders compiled on a simulated $gpu GPU"; tail -20 "$out"; return 1
     fi
-    _shaderdb_summary "$gpu" "$out" | tee -a "$srcdir/shaderdb-summary.metrics"
   done
   _shaderdb_compare "$srcdir/shaderdb-summary.metrics"
 }
@@ -557,18 +606,21 @@ _licenses() {
   install -Dm644 mesa-$pkgver/docs/license.rst -t "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 llvm-project-$_llvmver.src/llvm/LICENSE.TXT \
     "$pkgdir/usr/share/licenses/$pkgname/LLVM-LICENSE.TXT"
+  install -Dm644 libdisplay-info-$_displayinfover/LICENSE \
+    "$pkgdir/usr/share/licenses/$pkgname/libdisplay-info-LICENSE"
 }
 
 # The dependencies every Vulkan driver here shares, as Arch's split mesa
-# lists them (llvm-libs aside: LLVM is built in).
+# lists them, without llvm-libs, libdisplay-info and spirv-tools (see the
+# header).
 _vulkan_depends=(
-  expat glibc libdisplay-info libdrm libgcc libstdc++ libx11 libxcb
-  libxshmfence spirv-tools systemd-libs vulkan-icd-loader
+  expat glibc libdrm libgcc libstdc++ libx11 libxcb
+  libxshmfence systemd-libs vulkan-icd-loader
   vulkan-mesa-implicit-layers wayland xcb-util-keysyms zlib zstd
 )
 _lib32_vulkan_depends=(
-  lib32-expat lib32-gcc-libs lib32-glibc lib32-libdisplay-info lib32-libdrm
-  lib32-libx11 lib32-libxcb lib32-libxshmfence lib32-spirv-tools lib32-systemd
+  lib32-expat lib32-gcc-libs lib32-glibc lib32-libdrm
+  lib32-libx11 lib32-libxcb lib32-libxshmfence lib32-systemd
   lib32-vulkan-icd-loader lib32-vulkan-mesa-implicit-layers lib32-wayland
   lib32-xcb-util-keysyms lib32-zlib lib32-zstd
 )
@@ -576,7 +628,7 @@ _lib32_vulkan_depends=(
 package_mesa-big() {
   depends=(
     expat glibc libdrm libelf libgcc libglvnd libstdc++ libx11 libxcb libxext
-    libxshmfence libxxf86vm lm_sensors spirv-tools vulkan-icd-loader wayland
+    libxshmfence libxxf86vm vulkan-icd-loader wayland
     zlib zstd
     # Its Vulkan half, so installing or upgrading mesa-big brings all of it;
     # lavapipe by the name Manjaro's package also has (see the header).
@@ -678,7 +730,7 @@ package_lib32-mesa-big() {
   depends=(
     lib32-expat lib32-gcc-libs lib32-glibc lib32-libdrm lib32-libelf
     lib32-libglvnd lib32-libx11 lib32-libxcb lib32-libxext lib32-libxshmfence
-    lib32-libxxf86vm lib32-lm_sensors lib32-spirv-tools lib32-vulkan-icd-loader
+    lib32-libxxf86vm lib32-vulkan-icd-loader
     lib32-wayland lib32-zlib lib32-zstd
     # The 64-bit half: the EGL vendor file and drirc.
     mesa

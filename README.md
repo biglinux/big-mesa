@@ -1,8 +1,8 @@
+# mesa-big: the BigLinux Mesa
+
 <p align="center">
   <img src=".github/assets/banner.png" alt="mesa-big — the BigLinux Mesa" width="100%">
 </p>
-
-# mesa-big — the BigLinux Mesa
 
 **mesa-big** is the [BigLinux](https://www.biglinux.com.br) build of
 [Mesa](https://www.mesa3d.org), the open source OpenGL and Vulkan drivers.
@@ -40,13 +40,15 @@ new Vulkan extensions sooner. Manjaro's `mesa` can take its place at any time
 |---|---|
 | **Mesa** | [archive.mesa3d.org](https://archive.mesa3d.org), latest stable release, pinned by checksum |
 | **LLVM** | [llvm-project](https://github.com/llvm/llvm-project/releases) stable release, built here and linked in statically |
+| **libdisplay-info** | [libdisplay-info](https://gitlab.freedesktop.org/emersion/libdisplay-info), which reads what a monitor supports (HDR, color), built here and linked in statically |
+| **Patches** | Two fixes still under review in Mesa ([47375](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47375), [47376](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47376)), so that Wayland programs use the buffer layouts Plasma 6.8 asks for |
 | **Shader test set** | [shader-db](https://gitlab.freedesktop.org/mesa/shader-db), real shaders from games and apps |
 
 | Drivers | |
 |---|---|
 | **OpenGL** | radeonsi, r600 and r300 (AMD, newest to oldest), iris (Intel Gen8+), crocus (Intel Gen4–7), i915 (Intel GMA 900 to 3150), nouveau (NVIDIA before Turing; newer ones run zink on NVK), svga (VMware, VirtualBox), zink (OpenGL on Vulkan), virgl, llvmpipe (software) |
 | **Vulkan** | RADV (AMD), ANV (Intel), hasvk (older Intel), NVK (NVIDIA), venus (virtual machines), lavapipe (software) |
-| **Video** | VA-API for AMD (radeonsi, r600), all codecs Mesa supports |
+| **Video** | VA-API for AMD (radeonsi, r600), NVIDIA (nouveau) and virtual machines (virgl), all codecs Mesa supports |
 | **Virtual machines** | AMD and Intel native contexts (the host's native driver used inside the guest), plus virgl, venus and svga (VMware, VirtualBox) |
 | **Vulkan layers** | device-select, overlay, screenshot, vram-report-limit (anti-lag is built into RADV since Mesa 26.3, as VK_AMD_anti_lag) |
 
@@ -69,8 +71,18 @@ ray tracing (as Arch's `lib32-mesa`).
   LLVM is only used by the software drivers, llvmpipe and lavapipe, and by the
   software vertex processing of older GPUs (Intel GMA, the integrated Radeon
   chipsets of the X1000 era, GeForce FX to 7) and of VMware's (svga).
+- **Its own libdisplay-info.** Each new version of that library is incompatible
+  with the previous one, and an update of it would leave every Vulkan driver
+  unable to load until Mesa was rebuilt. The version built in is
+  `_displayinfover` in the PKGBUILD, raised by hand when Mesa needs a newer one.
+- **No spirv-tools or lm_sensors.** Mesa only uses them for debugging, and an
+  update of either could stop the drivers from loading. Without them, shaders
+  are not printed as SPIR-V text (RADV's hang reports still save the `.spv`
+  files, which `spirv-dis` reads), and `GALLIUM_HUD` has no hardware sensor
+  graphs.
 - **Split as Manjaro's mesa, with `-big` names.** Each package holds the
-  files of the Manjaro package it provides and replaces:
+  files of the Manjaro package it provides and replaces, except the drivers
+  left out above and the `VK_LAYER_INTEL_nullhw` debugging layer:
 
   | mesa-big | replaces |
   |---|---|
@@ -92,7 +104,7 @@ ray tracing (as Arch's `lib32-mesa`).
   they are measured, see the [roadmap](#roadmap).
 
 The version shown by `glxinfo` and `vulkaninfo` ends in `-big<pkgrel>`, for
-example `Mesa 26.2.5-big1`.
+example `Mesa 26.3.3-big1`.
 
 ## Installing
 
@@ -114,10 +126,16 @@ Mesa they started with.
 
 ## Checking that it works
 
+With `mesa-utils` and `vulkan-tools` installed, both show the version ending in
+`-big<pkgrel>`:
+
 ```bash
-glxinfo -B | grep "OpenGL version"          # ... Mesa 26.2.5-big1
-vulkaninfo --summary | grep driverInfo     # Mesa 26.2.5-big1
+glxinfo -B | grep "OpenGL version"
+vulkaninfo --summary | grep driverInfo
 ```
+
+Manjaro's lavapipe and NVIDIA's own driver, where installed, show their own
+versions.
 
 ## Going back to Manjaro's mesa
 
@@ -150,8 +168,8 @@ If the desktop does not start, do it from a text console (Ctrl+Alt+F3).
 `check()` runs in the CI on every build, and a package that fails it is not
 published:
 
-1. **No LLVM from the system.** No library in the packages may link
-   `libLLVM`.
+1. **None of the system libraries left out above.** No library in the packages
+   may link `libLLVM`, `libdisplay-info`, `libSPIRV-Tools` or `libsensors`.
 2. **The drivers load, 32- and 64-bit.** A small program built for each
    architecture ([`test-mesa.c`](mesa-big/test-mesa.c)) does what a game does
    first, OpenGL through EGL and Vulkan, against the drivers just built:
@@ -160,17 +178,21 @@ published:
    must report this exact version. OpenGL on simulated older NVIDIA
    (GeForce 6, 200, 600, 10) and AMD (X1000, HD 4000, HD 6000) GPUs must come
    from their own driver, nouveau, r300 or r600, and not fall back to
-   llvmpipe. i915 and svga have no simulated GPU: they are built, not run.
+   llvmpipe. radeonsi and iris run in the next step, 64-bit only. The others
+   (crocus, i915, svga, virgl, zink, NVK, hasvk and venus) are built, not run.
 3. **They compile real shaders.** shader-db compiles its 8,539 shaders with
-   the 64-bit drivers on each simulated GPU (13,504 programs on Intel, which
-   compiles some shaders in more than one variant); a crash, or fewer than
-   8,000 shaders, fails the build.
+   the 64-bit drivers on each simulated GPU: an AMD one and two Intel ones,
+   since Mesa has a compiler for Intel up to Xe (brw, on a Skylake) and another
+   from Xe2 on (Jay, on a Lunar Lake). Intel compiles some shaders in more than
+   one variant: about 13,500 programs on Skylake and 12,700 on Lunar Lake. A
+   crash, or fewer than 8,000 shaders on AMD, 11,000 programs on Skylake or
+   10,000 on Lunar Lake, fails the build.
 4. **Performance control.** The code generated for those shaders (size,
    registers, instructions, cycles, spills) is compared with
    [`shaderdb-baseline.txt`](mesa-big/shaderdb-baseline.txt), the numbers of
-   the last published release. Anything more than 2% worse, or any new spill,
-   is reported as a warning in the build log, to be looked at before the
-   release goes to stable.
+   the last published release. Anything more than 2% worse, any new spill, or
+   a number that falls to 0, is reported as a warning in the build log, to be
+   looked at before the release goes to stable.
 
 Packaging also fails if anything outside `/usr/lib32` ends up in
 `lib32-mesa-big`.
@@ -182,41 +204,46 @@ Nobody updates it by hand. Two workflows keep it in step, as the
 
 - **[Follow Mesa and LLVM](.github/workflows/follow-mesa.yml)**, every six
   hours, in the image the packages are built in. When archive.mesa3d.org has a
-  newer stable Mesa (the `.0` of a new series included) or GitHub a newer LLVM
-  release of the same major, it moves the PKGBUILD to them: downloads
+  newer stable Mesa (the `.0` of a new series included), it moves the PKGBUILD
+  to it and to the newest LLVM release of the same major: downloads
   the tarballs and checks their signatures against the release managers' keys
   in [`mesa-big/keys/pgp`](mesa-big/keys/pgp), and nothing else; regenerates
   the NVK crate list and the venus-protocol version (`_venusver`, a git
   source put where Mesa's `subprojects/venus-protocol.wrap` would clone it)
   from the new Mesa, and the checksums; sets `pkgrel` back
-  to 1 and commits. The CI does not import keys, so the PKGBUILD pins the
-  tarballs by checksum: this is where the signatures are checked.
-- **[Build what testing lacks](.github/workflows/build-mesa.yml)**, every half
-  hour: sends the PKGBUILD to be built for testing while biglinux-testing has
+  to 1, and commits. A new LLVM alone waits for the next Mesa: every rebuild
+  discards the users' shader caches, and only the software drivers run LLVM.
+
+  The CI does not import keys, so the PKGBUILD pins the tarballs by checksum:
+  this is where the signatures are checked. After the commit it starts the
+  second workflow.
+- **[Build what testing lacks](.github/workflows/build-mesa.yml)**, after each
+  such commit, and on a half-hour schedule that GitHub delays, often by hours:
+  sends the PKGBUILD to be built for testing while biglinux-testing has
   `mesa-big` or `lib32-mesa-big` at an older version. A build that does not
-  get published is sent again
-  after half an hour, up to three attempts in all; the third failure fails the
-  workflow, so GitHub mails it.
+  get published is sent again by a later run, up to three attempts in all; the
+  third failure fails the workflow, so GitHub mails it. The dispatch uses the organization's secret
+  `WEBHOOK_TOKEN`, or without it the repository's `DISPATCH_TOKEN`.
 
 The build in testing is the gate: a release that does not build, or fails
 `check()`, is never published.
-
-`mesa-big` links `libSPIRV-Tools.so` (and `lib32-mesa-big` its 32-bit twin),
-whose file name carries no version. The PKGBUILD records, in `_spirvtools` and
-`_lib32_spirvtools`, the versions from Manjaro stable it was built against;
-when Manjaro moves either, the watcher rebuilds (`pkgrel + 1`).
 
 **What is left to a person:**
 
 - **A new LLVM major** (24, 25, ...): the watcher opens an issue instead,
   since a Mesa release may not support it yet. Set `_llvmver` in the
-  PKGBUILD and run `updpkgsums`.
-- **A failed update** (a download, a signature, the checksums) also opens an
-  issue. A bad signature means a tarball not signed by a known release
-  manager: find out why before adding any key to `keys/pgp`.
+  PKGBUILD, raise `pkgrel` (without it nothing is built) and run `updpkgsums`.
+- **A patch Mesa has taken in:** the build skips it with a warning; delete the
+  file and its line in `source`, and run `updpkgsums`. One that no longer
+  applies fails the build.
+- **A failed update** (a download, a signature, the checksums, the push) also
+  opens an issue. A bad signature means a tarball not signed by a known release
+  manager, or a key that expired or was revoked: find out why before adding or
+  renewing any key in `keys/pgp`.
 - **Moving a release from testing to stable.**
-- **The shader-db baseline:** once a release is published, copy its
-  `src/shaderdb-summary.metrics` over `shaderdb-baseline.txt`, so the next
+- **The shader-db baseline:** once a release is published, copy the
+  `amd`, `intel` and `intel-xe2` `shaders=` lines of its build log into
+  `shaderdb-baseline.txt` and name the release in its header, so the next
   release is compared with it.
 
 To update by hand, change the same values and check the signatures the same
@@ -224,7 +251,7 @@ way:
 
 ```bash
 gpg --import mesa-big/keys/pgp/*.asc
-gpg --verify mesa-26.2.6.tar.xz.sig mesa-26.2.6.tar.xz
+gpg --verify mesa-26.3.3.tar.xz.sig mesa-26.3.3.tar.xz
 ```
 
 ## Building it yourself
@@ -256,13 +283,14 @@ Official packages are built by the BigLinux CI
 the directory it is asked for (`pkgbuild_dir: mesa-big`), all sixteen
 packages in one run.
 
-```
+```text
 mesa-big/
 ├── .github/
 │   ├── workflows/               # follow Mesa and LLVM; build what testing lacks
 │   └── scripts/                 # the watcher and its tests
 └── mesa-big/
     ├── PKGBUILD                 # Mesa and LLVM, 64- and 32-bit, the build and its tests
+    ├── *.patch                  # fixes not yet in a Mesa release
     ├── test-mesa.c              # check(): OpenGL and Vulkan, as a game opens them
     ├── shaderdb-baseline.txt    # shader-db numbers of the last release
     └── keys/pgp/                # Mesa and LLVM release managers' keys
@@ -291,6 +319,8 @@ Claims about speed will be made here with numbers, once the benchmarks exist.
   (`/usr/share/licenses/mesa-big/license.rst`).
 - **LLVM** — the LLVM project; Apache-2.0 with LLVM exception
   (`/usr/share/licenses/mesa-big/LLVM-LICENSE.TXT`).
+- **libdisplay-info** — its developers; MIT
+  (`/usr/share/licenses/mesa-big/libdisplay-info-LICENSE`).
 - **shader-db** — used only in the build's tests, not shipped.
 - The packaging follows Arch Linux's `mesa` PKGBUILD (Jan Alexander Steffens,
   Laurent Carlier and contributors), including the NVK crate list.

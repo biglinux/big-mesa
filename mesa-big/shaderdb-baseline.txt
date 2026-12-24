@@ -1,4 +1,5 @@
 # shader-db summary of the last published mesa-big, which check() compares against.
-# mesa-big 26.3.2-3 (LLVM 23.1.8, shader-db 6ec4508), simulated GPUs.
+# mesa-big 26.3.3-2, simulated GPUs.
 amd shaders=8539 code_size=6793432 vgprs=161808 spilled_vgprs=0
 intel shaders=13489 inst=1844265 cycles=83783238 spills=646 fills=1445
+intel-xe2 shaders=12737 inst=1588070 cycles=21355192 spills=29 fills=29

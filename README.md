@@ -217,6 +217,11 @@ Nobody updates it by hand. Two workflows keep it in step, as the
   The CI does not import keys, so the PKGBUILD pins the tarballs by checksum:
   this is where the signatures are checked. After the commit it starts the
   second workflow.
+
+  Once testing has a release, it also copies the shader-db numbers from its
+  build log into `shaderdb-baseline.txt`, so the next release is compared with
+  it. If they show worse code than the file, compared as `check()` does, it
+  leaves the file alone and opens an issue with the numbers.
 - **[Build what testing lacks](.github/workflows/build-mesa.yml)**, after each
   such commit, and on a half-hour schedule that GitHub delays, often by hours:
   sends the PKGBUILD to be built for testing while biglinux-testing has
@@ -241,10 +246,9 @@ The build in testing is the gate: a release that does not build, or fails
   manager, or a key that expired or was revoked: find out why before adding or
   renewing any key in `keys/pgp`.
 - **Moving a release from testing to stable.**
-- **The shader-db baseline:** once a release is published, copy the
-  `amd`, `intel` and `intel-xe2` `shaders=` lines of its build log into
-  `shaderdb-baseline.txt` and name the release in its header, so the next
-  release is compared with it.
+- **Worse shader code:** the issue shows what got worse. Look at it before the
+  release goes to stable; to accept it, copy the numbers from the issue into
+  `shaderdb-baseline.txt` and name the release in its header.
 
 To update by hand, change the same values and check the signatures the same
 way:

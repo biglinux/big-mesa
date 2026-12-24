@@ -10,4 +10,5 @@ __pycache__/
 # watch_mesa.py run by hand
 mesa-cache/
 follow.json
+baseline.json
 watch-state.json

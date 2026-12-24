@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Keep mesa-big on the latest Mesa and LLVM releases.
 
-One PKGBUILD, mesa-big/PKGBUILD, builds the 64- and 32-bit packages. Two
-jobs, as the big-kernel watchers do:
+One PKGBUILD, mesa-big/PKGBUILD, builds the 64- and 32-bit packages. Three
+jobs, the first two as the big-kernel watchers do:
 
 follow    Runs in the build image. Moves the PKGBUILD to the newest stable
           Mesa release at archive.mesa3d.org (the .0 of a new series
@@ -15,6 +15,11 @@ follow    Runs in the build image. Moves the PKGBUILD to the newest stable
 dispatch  Sends the PKGBUILD to be built for testing while it is ahead of
           what biglinux-testing has, up to three attempts per version, as
           the big-kernel module watcher does.
+
+baseline  Moves shaderdb-baseline.txt to the release testing has, with the
+          numbers in its build log, unless they show worse code than the
+          baseline: that is left to a person, or it would become the new
+          normal.
 
 A version that does not build, or fails check(), is never published: the
 build in testing is the gate, and the third failed attempt is reported.
@@ -36,12 +41,14 @@ import urllib.request
 
 REPOSITORY_URL = "https://github.com/biglinux/mesa-big"
 USER_AGENT = f"mesa-big-watch/1 (+{REPOSITORY_URL})"
+ISSUES = "https://api.github.com/repos/biglinux/mesa-big/issues"
 WORKFLOW_REPOSITORY = "biglinux/build-package"
 
 DIRECTORY = "mesa-big"
 # The packages testing must have at the PKGBUILD's version, one per architecture.
 PUBLISHED = ("mesa-big", "lib32-mesa-big")
 KEYS = "mesa-big/keys/pgp"
+BASELINE = "mesa-big/shaderdb-baseline.txt"
 
 MESA_ARCHIVE = "https://archive.mesa3d.org/"
 MESA_TARBALL = "https://archive.mesa3d.org/mesa-{version}.tar.xz"
@@ -56,7 +63,7 @@ TESTING_VIEW = [BIGLINUX_DB.format(branch="stable"), BIGLINUX_DB.format(branch="
 
 
 class PkgbuildError(Exception):
-    """A PKGBUILD without a value the watcher needs."""
+    """A PKGBUILD, or what it is checked against, without a value the watcher needs."""
 
 
 def log(message):
@@ -65,14 +72,14 @@ def log(message):
 
 def fetch(url):
     # Package servers may refuse urllib's default User-Agent.
-    headers = {"User-Agent": USER_AGENT}
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     # Without a token the GitHub API allows 60 requests an hour per address,
     # which every job on the runner's address shares. With the job's own token
-    # the limit is the repository's.
+    # the limit is the repository's. Build logs redirect to a storage server,
+    # which must not get the token and refuses a request that carries it.
     token = os.environ.get("GITHUB_TOKEN")
     if token and url.startswith("https://api.github.com/"):
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=300) as response:
         return response.read()
 
@@ -215,6 +222,14 @@ def database_versions(data):
     return versions
 
 
+def testing_versions():
+    """{pkgname: version} as a testing user sees it."""
+    versions = {}
+    for url in TESTING_VIEW:
+        versions.update(database_versions(fetch(url)))
+    return versions
+
+
 def plan_follow(text, mesa_versions, llvm_versions):
     """What to change, from the PKGBUILD and what upstream has.
 
@@ -322,6 +337,92 @@ def follow(root, cache, result_path):
         status = "bumped"
 
     result = dict(plan, status=status, version=package_version(text))
+    with open(result_path, "w", encoding="utf-8") as out:
+        json.dump(result, out, indent=2)
+    log(json.dumps(result, indent=2))
+
+
+BUILD_JOB = "package / Build without secrets"
+
+
+def build_log(version):
+    """(run page, log lines) of the build-package run that built this mesa-big."""
+    runs_url = f"https://api.github.com/repos/{WORKFLOW_REPOSITORY}/actions/runs"
+    making = f"==> Making package: {DIRECTORY} {version} "
+    # GitHub lists at most 1000 runs, the newest first. Only a dispatch builds
+    # for publication: a pull request's run is titled by whoever opened it.
+    for page in range(1, 11):
+        runs = json.loads(fetch(f"{runs_url}?event=repository_dispatch&status=success&per_page=100&page={page}"))["workflow_runs"]
+        for run in runs:
+            if run["display_title"] != DIRECTORY:
+                continue
+            for job in json.loads(fetch(f"{runs_url}/{run['id']}/jobs"))["jobs"]:
+                if job["name"] != BUILD_JOB:
+                    continue
+                data = fetch(f"https://api.github.com/repos/{WORKFLOW_REPOSITORY}/actions/jobs/{job['id']}/logs")
+                text = re.sub(r"\x1b\[[0-9;]*m", "", data.decode(errors="replace"))
+                # Each line starts with its time.
+                lines = [line.partition(" ")[2] for line in text.splitlines()]
+                if any(line.startswith(making) for line in lines):
+                    return run["html_url"], lines
+        if len(runs) < 100:
+            break
+    raise PkgbuildError(f"no {WORKFLOW_REPOSITORY} log of {DIRECTORY} {version} found")
+
+
+def metrics(lines):
+    """{(gpu, metric)} named by shader-db summary lines."""
+    return {(line.split()[0], field.partition("=")[0]) for line in lines for field in line.split()[1:]}
+
+
+def worse_code(root, summary):
+    """What check()'s own comparison finds worse in summary than the baseline."""
+    # makepkg defines warning and msg2.
+    script = """warning() { :; }; msg2() { :; }
+        source "$startdir/PKGBUILD"
+        _shaderdb_compare "$srcdir/summary"
+        # Only written when something is worse.
+        touch "$srcdir/shaderdb-warnings.txt" """
+    with tempfile.TemporaryDirectory() as srcdir:
+        with open(os.path.join(srcdir, "summary"), "w", encoding="utf-8") as out:
+            out.write("\n".join(summary) + "\n")
+        subprocess.run(["bash", "-euc", script], check=True, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, srcdir=srcdir, startdir=os.path.abspath(os.path.join(root, DIRECTORY))))
+        with open(os.path.join(srcdir, "shaderdb-warnings.txt"), encoding="utf-8") as warnings:
+            return warnings.read().splitlines()
+
+
+def update_baseline(root, result_path):
+    path = os.path.join(root, BASELINE)
+    with open(path, encoding="utf-8") as source:
+        text = source.read()
+    recorded = re.search(r"^# mesa-big ([^\s,]+)", text, re.MULTILINE)
+    if not recorded:
+        raise PkgbuildError(f"{BASELINE}: does not name its release")
+    published = testing_versions()
+    if DIRECTORY not in published:
+        raise PkgbuildError(f"{DIRECTORY} not found in testing")
+    version = published[DIRECTORY]
+    title = f"mesa-big {version}: worse shader code than {recorded.group(1)}"
+
+    result = {"status": "none", "from": recorded.group(1), "version": version}
+    if published_key(version) > published_key(recorded.group(1)):
+        # Closed ones too: the numbers may have been refused.
+        issues = json.loads(fetch(f"{ISSUES}?state=all&per_page=100"))
+        if any(issue["title"] == title for issue in issues):
+            result["status"] = "reported"
+        else:
+            run, lines = build_log(version)
+            summary = [line for line in lines if re.fullmatch(r"[a-z0-9-]+ shaders=\d+( [a-z_]+=\d+)+", line)]
+            missing = metrics(line for line in text.splitlines() if not line.startswith("#")) - metrics(summary)
+            if missing:
+                raise PkgbuildError(f"the log of {DIRECTORY} {version} lacks {sorted(missing)}: {run}")
+            worse = worse_code(root, summary)
+            result.update(status="worse" if worse else "updated", run=run, title=title, worse=worse, summary=summary)
+            if not worse:
+                header = [text.splitlines()[0], f"# mesa-big {version}, simulated GPUs."]
+                with open(path, "w", encoding="utf-8") as out:
+                    out.write("\n".join(header + summary) + "\n")
     with open(result_path, "w", encoding="utf-8") as out:
         json.dump(result, out, indent=2)
     log(json.dumps(result, indent=2))
@@ -463,9 +564,7 @@ def dispatch_behind(root, state_path, dry_run=False, force=False):
     active = building(token) if token else set()
 
     text = read_pkgbuild(root)
-    published = {}
-    for url in TESTING_VIEW:
-        published.update(database_versions(fetch(url)))
+    published = testing_versions()
     builds = behind(text, published)
     for name in PUBLISHED:
         log(f"{name}: PKGBUILD {package_version(text)}, testing has {published.get(name, 'nothing')}")
@@ -523,10 +622,15 @@ def main():
     dispatch_cmd.add_argument("--state", default="watch-state.json", help="builds already dispatched")
     dispatch_cmd.add_argument("--dry-run", action="store_true", help="report, dispatch nothing")
     dispatch_cmd.add_argument("--force", action="store_true", help="dispatch even what was dispatched before")
+    baseline_cmd = sub.add_parser("baseline", help="compare the next release with the one in testing")
+    baseline_cmd.add_argument("--result", default="baseline.json", help="what was done, as JSON")
     args = parser.parse_args()
 
     if args.command == "follow":
         follow(args.root, args.cache, args.result)
+        return 0
+    if args.command == "baseline":
+        update_baseline(args.root, args.result)
         return 0
     return dispatch_behind(args.root, args.state, args.dry_run, args.force)
 

@@ -9,10 +9,8 @@ follow    Runs in the build image. Moves the PKGBUILD to the newest stable
           included), and with it to the newest LLVM release of the same
           major; checks both tarballs' signatures with the keys in
           mesa-big/keys/pgp, regenerates the NVK crate list from the new Mesa
-          and the checksums (makepkg -g). Without a new Mesa, a new
-          spirv-tools or lib32-spirv-tools in Manjaro stable (their library
-          has no versioned soname) bumps pkgrel instead. A new LLVM major is
-          left to a person: Mesa may not support it yet.
+          and the checksums (makepkg -g). A new LLVM major is left to a
+          person: Mesa may not support it yet.
 
 dispatch  Sends the PKGBUILD to be built for testing while it is ahead of
           what biglinux-testing has, up to three attempts per version, as
@@ -43,12 +41,6 @@ WORKFLOW_REPOSITORY = "biglinux/build-package"
 DIRECTORY = "mesa-big"
 # The packages testing must have at the PKGBUILD's version, one per architecture.
 PUBLISHED = ("mesa-big", "lib32-mesa-big")
-# PKGBUILD variable -> the Manjaro package whose library the build links
-# unversioned, and whose version the variable records.
-SPIRV_TOOLS = {
-    "_spirvtools": "spirv-tools",
-    "_lib32_spirvtools": "lib32-spirv-tools",
-}
 KEYS = "mesa-big/keys/pgp"
 
 MESA_ARCHIVE = "https://archive.mesa3d.org/"
@@ -58,11 +50,6 @@ LLVM_TARBALL = (
     "https://github.com/llvm/llvm-project/releases/download/"
     "llvmorg-{version}/llvm-project-{version}.src.tar.xz"
 )
-# build-package builds every package against Manjaro stable.
-MANJARO_DBS = {
-    "spirv-tools": "https://mirrors.manjaro.org/repo/stable/extra/x86_64/extra.db",
-    "lib32-spirv-tools": "https://mirrors.manjaro.org/repo/stable/multilib/x86_64/multilib.db",
-}
 BIGLINUX_DB = "https://packages.biglinux.com.br/biglinux-{branch}/x86_64/biglinux-{branch}.db"
 # What a testing user sees: stable, with testing's copy taking precedence.
 TESTING_VIEW = [BIGLINUX_DB.format(branch="stable"), BIGLINUX_DB.format(branch="testing")]
@@ -98,7 +85,7 @@ def value(text, key):
 
 
 def set_value(text, key, new):
-    # bash runs the PKGBUILD, and some versions come from unsigned databases.
+    # bash runs the PKGBUILD, and the versions come from downloaded files.
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.:_+~-]*", new):
         raise PkgbuildError(f"{key}: not a version: {new!r}")
     updated, count = re.subn(rf"^{key}=\S+[ \t]*$", f"{key}={new}", text, count=1, flags=re.MULTILINE)
@@ -228,12 +215,11 @@ def database_versions(data):
     return versions
 
 
-def plan_follow(text, mesa_versions, llvm_versions, spirv):
-    """What to change, from the PKGBUILD and what upstream and Manjaro have.
+def plan_follow(text, mesa_versions, llvm_versions):
+    """What to change, from the PKGBUILD and what upstream has.
 
-    spirv: {Manjaro package: its version}. Returns a dict: mesa / llvm (new
-    versions or None), rebuild (the spirv-tools packages that moved),
-    llvm_major (a later LLVM major left to a person, or None).
+    Returns a dict: mesa / llvm (new versions or None), llvm_major (a later
+    LLVM major left to a person, or None).
 
     A new LLVM waits for the next Mesa: every rebuild discards the users'
     shader caches, and only the software drivers run LLVM.
@@ -242,37 +228,23 @@ def plan_follow(text, mesa_versions, llvm_versions, spirv):
     current_llvm = value(text, "_llvmver")
     newer_mesa = [v for v in mesa_versions if version_key(v) > version_key(current_mesa)]
     llvm, llvm_major = newest_llvm(current_llvm, llvm_versions)
-    rebuild = sorted(
-        package for variable, package in SPIRV_TOOLS.items()
-        if spirv.get(package) and spirv[package] != value(text, variable)
-    )
     return {
         "from_mesa": current_mesa,
         "from_llvm": current_llvm,
         "mesa": newer_mesa[-1] if newer_mesa else None,
         "llvm": llvm if newer_mesa else None,
         "llvm_major": llvm_major,
-        "rebuild": rebuild,
     }
 
 
-def apply_follow(text, plan, spirv, crates=None, venus=None):
-    """The updated PKGBUILD text (checksums still to be regenerated)."""
-    if plan["mesa"]:
-        text = set_value(text, "pkgver", plan["mesa"])
-        text = set_value(text, "pkgrel", "1")
-        if plan["llvm"]:
-            text = set_value(text, "_llvmver", plan["llvm"])
-        if crates:
-            text = replace_array(text, "declare -A _crates", render_crates(crates))
-        if venus:
-            text = set_value(text, "_venusver", venus)
-    elif plan["rebuild"]:
-        text = set_value(text, "pkgrel", str(int(value(text, "pkgrel")) + 1))
-    for variable, package in SPIRV_TOOLS.items():
-        if spirv.get(package):
-            text = set_value(text, variable, spirv[package])
-    return text
+def apply_follow(text, plan, crates, venus):
+    """The PKGBUILD text moved to plan's Mesa (checksums still to be regenerated)."""
+    text = set_value(text, "pkgver", plan["mesa"])
+    text = set_value(text, "pkgrel", "1")
+    if plan["llvm"]:
+        text = set_value(text, "_llvmver", plan["llvm"])
+    text = replace_array(text, "declare -A _crates", render_crates(crates))
+    return set_value(text, "_venusver", venus)
 
 
 def verify_signature(path, signature, keys):
@@ -329,15 +301,9 @@ def follow(root, cache, result_path):
     for name, versions in (("Mesa", mesa_versions), ("LLVM", llvm_versions)):
         if not versions:
             raise PkgbuildError(f"no {name} release found upstream")
-    spirv = {}
-    for package in SPIRV_TOOLS.values():
-        spirv[package] = database_versions(fetch(MANJARO_DBS[package])).get(package)
-        if not spirv[package]:
-            raise PkgbuildError(f"{package} not found in Manjaro stable")
 
-    plan = plan_follow(text, mesa_versions, llvm_versions, spirv)
+    plan = plan_follow(text, mesa_versions, llvm_versions)
     status = "none"
-    crates = venus = None
     if plan["mesa"]:
         os.makedirs(cache, exist_ok=True)
         mesa = plan["mesa"]
@@ -349,18 +315,13 @@ def follow(root, cache, result_path):
             log(f"{os.path.basename(tarball)}: good signature")
         crates = crates_from_tarball(os.path.join(cache, f"mesa-{mesa}.tar.xz"))
         venus = venus_from_tarball(os.path.join(cache, f"mesa-{mesa}.tar.xz"))
-        status = "bumped"
-    elif plan["rebuild"]:
-        status = "rebuilt"
-
-    updated = apply_follow(text, plan, spirv, crates, venus)
-    if updated != text:
+        text = apply_follow(text, plan, crates, venus)
         with open(os.path.join(root, DIRECTORY, "PKGBUILD"), "w", encoding="utf-8") as out:
-            out.write(updated)
-    if status == "bumped":
+            out.write(text)
         regenerate_sums(root, cache)
+        status = "bumped"
 
-    result = dict(plan, status=status, spirv=spirv, version=package_version(updated))
+    result = dict(plan, status=status, version=package_version(text))
     with open(result_path, "w", encoding="utf-8") as out:
         json.dump(result, out, indent=2)
     log(json.dumps(result, indent=2))

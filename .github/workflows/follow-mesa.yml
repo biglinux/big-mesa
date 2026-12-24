@@ -3,11 +3,9 @@ name: 🧊 Follow Mesa and LLVM
 # Moves mesa-big, its 64- and 32-bit packages, to each new stable Mesa
 # release (the .0 of a new series included), and with it to the newest LLVM
 # of the same major: checks the tarballs' signatures with mesa-big/keys/pgp,
-# regenerates the NVK crate list and the checksums, then commits. A new
-# spirv-tools or lib32-spirv-tools in Manjaro stable rebuilds instead
-# (pkgrel + 1). It builds nothing itself: it starts the build watcher, which
-# sees the PKGBUILD ahead of testing and sends it to be built, where check()
-# is the gate.
+# regenerates the NVK crate list and the checksums, then commits. It
+# builds nothing itself: it starts the build watcher, which sees the PKGBUILD
+# ahead of testing and sends it to be built, where check() is the gate.
 #
 # A new LLVM major, or a run that fails, opens an issue: those are for a
 # person. So is moving testing to stable. See .github/scripts/watch_mesa.py.
@@ -86,22 +84,16 @@ jobs:
       # service checks out; a run on another branch only reports.
       - name: Commit the update
         id: commit
-        if: (steps.follow.outputs.status == 'bumped' || steps.follow.outputs.status == 'rebuilt') && !inputs.dry_run && github.ref_name == github.event.repository.default_branch
+        if: steps.follow.outputs.status == 'bumped' && !inputs.dry_run && github.ref_name == github.event.repository.default_branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898898+github-actions[bot]@users.noreply.github.com"
           git add mesa-big/PKGBUILD
           jq -r '
-            if .status == "bumped" then
-              "⬆️ mesa-big: Mesa \(.from_mesa) → \(.mesa), LLVM \(.from_llvm) → \(.llvm // .from_llvm)\n\n" +
-              "Updated by the Mesa watcher: both tarballs carry a good signature\n" +
-              "from mesa-big/keys/pgp; crate list and checksums regenerated.\n" +
-              "Packages: \(.version)."
-            else
-              "🔁 Rebuild for spirv-tools: \(.rebuild | join(", "))\n\n" +
-              "Manjaro stable moved spirv-tools, whose library has no versioned\n" +
-              "soname: \(.spirv | to_entries | map("\(.key) \(.value)") | join(", "))."
-            end' "$RUNNER_TEMP/follow.json" > "$RUNNER_TEMP/message"
+            "⬆️ mesa-big: Mesa \(.from_mesa) → \(.mesa), LLVM \(.from_llvm) → \(.llvm // .from_llvm)\n\n" +
+            "Updated by the Mesa watcher: both tarballs carry a good signature\n" +
+            "from mesa-big/keys/pgp; crate list and checksums regenerated.\n" +
+            "Packages: \(.version)."' "$RUNNER_TEMP/follow.json" > "$RUNNER_TEMP/message"
           git commit -F "$RUNNER_TEMP/message"
           git push origin "HEAD:${GITHUB_REF_NAME}"
 

@@ -32,10 +32,6 @@ def newer_llvm():
     return f"{current('_llvmver').split('.')[0]}.99.0"
 
 
-def spirv_now():
-    return {package: current(variable) for variable, package in watch_mesa.SPIRV_TOOLS.items()}
-
-
 class TestUpstream(unittest.TestCase):
     def test_token_sent_to_github_only(self):
         sent = {}
@@ -88,24 +84,17 @@ class TestUpstream(unittest.TestCase):
 
 
 class TestPlan(unittest.TestCase):
-    def plan(self, mesa=(), llvm=(), spirv=None):
-        return watch_mesa.plan_follow(read(), list(mesa), list(llvm), spirv or spirv_now())
+    def plan(self, mesa=(), llvm=()):
+        return watch_mesa.plan_follow(read(), list(mesa), list(llvm))
 
     def test_nothing_new(self):
         plan = self.plan([current("pkgver")], [current("_llvmver")])
         self.assertIsNone(plan["mesa"])
         self.assertIsNone(plan["llvm"])
-        self.assertEqual(plan["rebuild"], [])
 
     def test_series_dot_zero_followed(self):
         plan = self.plan([current("pkgver"), "99.0.0"])
         self.assertEqual(plan["mesa"], "99.0.0")
-
-    def test_either_spirv_tools_moving_rebuilds(self):
-        for package in watch_mesa.SPIRV_TOOLS.values():
-            spirv = dict(spirv_now(), **{package: "1:9.9.9-1"})
-            with self.subTest(package=package):
-                self.assertEqual(self.plan(spirv=spirv)["rebuild"], [package])
 
 
 class TestPkgbuildText(unittest.TestCase):
@@ -129,24 +118,15 @@ class TestPkgbuildText(unittest.TestCase):
 
 class TestApply(unittest.TestCase):
     def test_bump_sets_every_version(self):
-        plan = watch_mesa.plan_follow(read(), ["99.0.0"], [newer_llvm()], spirv_now())
+        plan = watch_mesa.plan_follow(read(), ["99.0.0"], [newer_llvm()])
         crates = {"bitflags": "9.9.9", "syn": "3.0.0"}
-        text = watch_mesa.apply_follow(read(), plan, spirv_now(), crates, "1.2.0")
+        text = watch_mesa.apply_follow(read(), plan, crates, "1.2.0")
         self.assertEqual(watch_mesa.value(text, "pkgver"), "99.0.0")
         self.assertEqual(watch_mesa.value(text, "_llvmver"), newer_llvm())
         self.assertEqual(watch_mesa.value(text, "pkgrel"), "1")
         self.assertIn("declare -A _crates=(\n  bitflags         9.9.9\n  syn              3.0.0\n)", text)
         self.assertEqual(watch_mesa.value(text, "_venusver"), "1.2.0")
         self.assertEqual(self.bash_check(text), "ok")
-
-    def test_rebuild_records_spirv_tools(self):
-        spirv = dict(spirv_now(), **{"lib32-spirv-tools": "1:9.9.9-1"})
-        before = read()
-        plan = watch_mesa.plan_follow(before, [], [], spirv)
-        text = watch_mesa.apply_follow(before, plan, spirv)
-        self.assertEqual(watch_mesa.value(text, "pkgrel"), str(int(current("pkgrel")) + 1))
-        self.assertEqual(watch_mesa.value(text, "_lib32_spirvtools"), "1:9.9.9-1")
-        self.assertEqual(watch_mesa.value(text, "_spirvtools"), current("_spirvtools"))
 
     def test_crate_list_keeps_its_format(self):
         # The watcher's rendering must not reformat the list it did not change.
@@ -341,7 +321,6 @@ class TestFollow(unittest.TestCase):
     def setUp(self):
         self.root = self.enterContext(tempfile.TemporaryDirectory())
         shutil.copytree(os.path.join(ROOT, "mesa-big"), os.path.join(self.root, "mesa-big"))
-        self.spirv = spirv_now()
         self.listing = f'<a href="mesa-{current("pkgver")}.tar.xz">'.encode()
         self.llvm = [{"tag_name": f"llvmorg-{current('_llvmver')}"}]
         self.enterContext(mock.patch.object(watch_mesa, "fetch", self.fetch))
@@ -352,8 +331,6 @@ class TestFollow(unittest.TestCase):
             return self.listing
         if url == watch_mesa.LLVM_RELEASES:
             return json.dumps(self.llvm).encode()
-        if url in watch_mesa.MANJARO_DBS.values():
-            return database(self.spirv)
         return b"not signed by anyone"
 
     def follow(self):
@@ -369,18 +346,10 @@ class TestFollow(unittest.TestCase):
         self.listing = b'<a href="mesa-99.0.0.tar.xz">'
         self.assert_refused()
 
-    def test_database_shell_text_refused(self):
-        self.spirv["spirv-tools"] = "1:9$(id)-1"
-        self.assert_refused()
-
     def test_empty_release_list_refused(self):
         listing, self.listing = self.listing, b"<html>moved</html>"
         self.assert_refused()
         self.listing, self.llvm = listing, []
-        self.assert_refused()
-
-    def test_missing_spirv_tools_refused(self):
-        del self.spirv["lib32-spirv-tools"]
         self.assert_refused()
 
     def test_llvm_waits_for_mesa(self):
@@ -389,13 +358,6 @@ class TestFollow(unittest.TestCase):
         with open(os.path.join(self.root, "follow.json"), encoding="utf-8") as source:
             self.assertEqual(json.load(source)["status"], "none")
         self.assertEqual(watch_mesa.read_pkgbuild(self.root), read())
-
-    def test_new_spirv_tools_rebuilds(self):
-        self.spirv["spirv-tools"] = "1:9.9.9-1"
-        self.follow()
-        with open(os.path.join(self.root, "follow.json"), encoding="utf-8") as source:
-            self.assertEqual(json.load(source)["status"], "rebuilt")
-        self.assertEqual(watch_mesa.value(watch_mesa.read_pkgbuild(self.root), "_spirvtools"), "1:9.9.9-1")
 
     def test_failed_makepkg_keeps_sums(self):
         stub = os.path.join(self.root, "makepkg")

@@ -40,6 +40,7 @@ new Vulkan extensions sooner. Manjaro's `mesa` can take its place at any time
 |---|---|
 | **Mesa** | [archive.mesa3d.org](https://archive.mesa3d.org), latest stable release, pinned by checksum |
 | **LLVM** | [llvm-project](https://github.com/llvm/llvm-project/releases) stable release, built here and linked in statically |
+| **libdisplay-info** | [libdisplay-info](https://gitlab.freedesktop.org/emersion/libdisplay-info), which reads what a monitor supports (HDR, color), built here and linked in statically |
 | **Patches** | Two fixes still under review in Mesa ([47375](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47375), [47376](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47376)), so that Wayland programs use the buffer layouts Plasma 6.8 asks for |
 | **Shader test set** | [shader-db](https://gitlab.freedesktop.org/mesa/shader-db), real shaders from games and apps |
 
@@ -70,6 +71,15 @@ ray tracing (as Arch's `lib32-mesa`).
   LLVM is only used by the software drivers, llvmpipe and lavapipe, and by the
   software vertex processing of older GPUs (Intel GMA, the integrated Radeon
   chipsets of the X1000 era, GeForce FX to 7) and of VMware's (svga).
+- **Its own libdisplay-info.** Each new version of that library is incompatible
+  with the previous one, and an update of it would leave every Vulkan driver
+  unable to load until Mesa was rebuilt. The version built in is
+  `_displayinfover` in the PKGBUILD, raised by hand when Mesa needs a newer one.
+- **No spirv-tools or lm_sensors.** Mesa only uses them for debugging, and an
+  update of either could stop the drivers from loading. Without them, shaders
+  are not printed as SPIR-V text (RADV's hang reports still save the `.spv`
+  files, which `spirv-dis` reads), and `GALLIUM_HUD` has no hardware sensor
+  graphs.
 - **Split as Manjaro's mesa, with `-big` names.** Each package holds the
   files of the Manjaro package it provides and replaces, except the drivers
   left out above and the `VK_LAYER_INTEL_nullhw` debugging layer:
@@ -158,8 +168,8 @@ If the desktop does not start, do it from a text console (Ctrl+Alt+F3).
 `check()` runs in the CI on every build, and a package that fails it is not
 published:
 
-1. **No LLVM from the system.** No library in the packages may link
-   `libLLVM`.
+1. **None of the system libraries left out above.** No library in the packages
+   may link `libLLVM`, `libdisplay-info`, `libSPIRV-Tools` or `libsensors`.
 2. **The drivers load, 32- and 64-bit.** A small program built for each
    architecture ([`test-mesa.c`](mesa-big/test-mesa.c)) does what a game does
    first, OpenGL through EGL and Vulkan, against the drivers just built:
@@ -217,11 +227,6 @@ Nobody updates it by hand. Two workflows keep it in step, as the
 
 The build in testing is the gate: a release that does not build, or fails
 `check()`, is never published.
-
-`mesa-big` links `libSPIRV-Tools.so` (and `lib32-mesa-big` its 32-bit twin),
-whose file name carries no version. The PKGBUILD records, in `_spirvtools` and
-`_lib32_spirvtools`, the versions from Manjaro stable it was built against;
-when Manjaro moves either, the watcher rebuilds (`pkgrel + 1`).
 
 **What is left to a person:**
 

@@ -234,7 +234,8 @@ The build in testing is the gate: a release that does not build, or fails
   since a Mesa release may not support it yet. Set `_llvmver` in the
   PKGBUILD, raise `pkgrel` (without it nothing is built) and run `updpkgsums`.
 - **A patch Mesa has taken in:** the build skips it with a warning; delete the
-  file and its line in `source`. One that no longer applies fails the build.
+  file and its line in `source`, and run `updpkgsums`. One that no longer
+  applies fails the build.
 - **A failed update** (a download, a signature, the checksums, the push) also
   opens an issue. A bad signature means a tarball not signed by a known release
   manager, or a key that expired or was revoked: find out why before adding or
@@ -318,6 +319,8 @@ Claims about speed will be made here with numbers, once the benchmarks exist.
   (`/usr/share/licenses/mesa-big/license.rst`).
 - **LLVM** — the LLVM project; Apache-2.0 with LLVM exception
   (`/usr/share/licenses/mesa-big/LLVM-LICENSE.TXT`).
+- **libdisplay-info** — its developers; MIT
+  (`/usr/share/licenses/mesa-big/libdisplay-info-LICENSE`).
 - **shader-db** — used only in the build's tests, not shipped.
 - The packaging follows Arch Linux's `mesa` PKGBUILD (Jan Alexander Steffens,
   Laurent Carlier and contributors), including the NVK crate list.

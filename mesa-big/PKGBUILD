@@ -234,12 +234,13 @@ prepare() {
   cp -a ../venus-protocol subprojects/venus-protocol-$_venusver
 
   local patch
-  for patch in ../*-dmabuf-v6-modifiers.patch; do
+  for patch in "${source[@]}"; do
+    [[ $patch == *.patch ]] || continue
     # Already in this release: the update goes on, and the patch can be deleted.
-    if patch -Rsfp1 --dry-run -i "$patch" >/dev/null; then
-      warning "${patch##*/} is part of Mesa $pkgver: remove it from the PKGBUILD"
+    if patch -Rsfp1 --dry-run -i "../$patch" >/dev/null; then
+      warning "$patch is part of Mesa $pkgver: remove it from the PKGBUILD"
     else
-      patch -Np1 -i "$patch"
+      patch -Np1 -i "../$patch"
     fi
   done
 }

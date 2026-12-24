@@ -7,8 +7,11 @@ name: 🧊 Follow Mesa and LLVM
 # builds nothing itself: it starts the build watcher, which sees the PKGBUILD
 # ahead of testing and sends it to be built, where check() is the gate.
 #
-# A new LLVM major, or a run that fails, opens an issue: those are for a
-# person. So is moving testing to stable. See .github/scripts/watch_mesa.py.
+# Once testing has a release, its shader-db numbers become the baseline the
+# next one is compared with, unless its code got worse.
+#
+# A new LLVM major, worse code, or a run that fails opens an issue: those are
+# for a person. So is moving testing to stable. See .github/scripts/watch_mesa.py.
 
 on:
   schedule:
@@ -48,9 +51,32 @@ jobs:
         run: |
           sudo chown -R builduser:builduser "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898898+github-actions[bot]@users.noreply.github.com"
 
       - name: Test the watcher
         run: python3 -m unittest discover -s .github/scripts -v
+
+      # Before the update, which starts the next build: check() compares it with
+      # the baseline on the branch. A failure here is reported, and the update
+      # goes on.
+      - name: Compare the next release with the one in testing
+        id: baseline
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMIT: ${{ !inputs.dry_run && github.ref_name == github.event.repository.default_branch }}
+        run: |
+          python3 .github/scripts/watch_mesa.py baseline --result "$RUNNER_TEMP/baseline.json"
+          status=$(jq -r .status "$RUNNER_TEMP/baseline.json")
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [[ $status == updated && $COMMIT == true ]]; then
+            jq -r '"Compare the next release with mesa-big \(.version)\n\nshader-db numbers from \(.run)"' \
+              "$RUNNER_TEMP/baseline.json" > "$RUNNER_TEMP/message"
+            git commit -F "$RUNNER_TEMP/message" -- mesa-big/shaderdb-baseline.txt
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
 
       - name: Restore downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -86,8 +112,6 @@ jobs:
         id: commit
         if: steps.follow.outputs.status == 'bumped' && !inputs.dry_run && github.ref_name == github.event.repository.default_branch
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898898+github-actions[bot]@users.noreply.github.com"
           git add mesa-big/PKGBUILD
           jq -r '
             "⬆️ mesa-big: Mesa \(.from_mesa) → \(.mesa), LLVM \(.from_llvm) → \(.llvm // .from_llvm)\n\n" +
@@ -108,56 +132,82 @@ jobs:
             });
 
       - name: Report what needs a person
-        if: failure() || steps.follow.outputs.llvm_major != ''
+        if: failure() || steps.follow.outputs.llvm_major != '' || steps.baseline.outputs.status == 'worse' || steps.baseline.outcome == 'failure'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           LLVM_MAJOR: ${{ steps.follow.outputs.llvm_major }}
+          WORSE: ${{ steps.baseline.outputs.status == 'worse' && 'yes' || '' }}
           FAILED: ${{ job.status == 'failure' && 'yes' || '' }}
+          BASELINE_FAILED: ${{ steps.baseline.outcome == 'failure' && 'yes' || '' }}
         with:
           script: |
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            let title, body;
+            const failure = 'mesa-big: the Mesa watcher failed';
+            const reports = [];
             if (process.env.FAILED) {
-              title = 'mesa-big: the Mesa watcher failed';
-              body = [
+              reports.push({ title: failure, body: [
                 'The Mesa watcher failed (its tests, a download, a signature, the crate',
                 'list, the checksums, the push or starting the build); the run says where.',
                 'A bad signature means a tarball not signed by a valid key in mesa-big/keys/pgp:',
                 'check where it came from before adding or renewing any key.',
                 '',
                 `Run: ${run}`,
-              ].join('\n');
-            } else if (process.env.LLVM_MAJOR) {
-              title = `mesa-big: LLVM ${process.env.LLVM_MAJOR} is out`;
-              body = [
+              ].join('\n') });
+            }
+            if (process.env.BASELINE_FAILED) {
+              reports.push({ title: 'mesa-big: the shader-db baseline was not updated', body: [
+                'The step that compares the next release with the one in testing failed; the run',
+                'says why. Until it is fixed, or mesa-big/shaderdb-baseline.txt is updated by',
+                'hand from the build log, check() compares with an older release.',
+                '',
+                `Run: ${run}`,
+              ].join('\n') });
+            }
+            if (process.env.LLVM_MAJOR) {
+              reports.push({ title: `mesa-big: LLVM ${process.env.LLVM_MAJOR} is out`, body: [
                 `LLVM ${process.env.LLVM_MAJOR} is a new major release; the watcher only follows the current major.`,
                 '',
                 'Check that the Mesa release supports it, then set `_llvmver` in',
                 'mesa-big/PKGBUILD, raise `pkgrel` and update the checksums.',
                 '',
                 `Run: ${run}`,
-              ].join('\n');
-            } else {
-              return;
+              ].join('\n') });
+            }
+            if (process.env.WORSE) {
+              const found = JSON.parse(require('fs').readFileSync(`${process.env.RUNNER_TEMP}/baseline.json`, 'utf8'));
+              reports.push({ title: found.title, body: [
+                `mesa-big ${found.version}, now in testing, compiles the shader-db shaders into worse code than ${found.from}:`,
+                '',
+                '```',
+                ...found.worse,
+                '```',
+                '',
+                'Look at it before moving the release to stable. To accept it, name the release in',
+                'the header of mesa-big/shaderdb-baseline.txt and replace its numbers with:',
+                '',
+                '```',
+                ...found.summary,
+                '```',
+                '',
+                `Build: ${found.run}`,
+              ].join('\n') });
             }
             // One issue per title: a later failure, maybe another one, is added to it.
             const open = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner, repo: context.repo.repo, state: 'open',
             });
-            const reported = open.find(issue => issue.title === title);
-            if (reported && !process.env.FAILED) {
-              core.info(`already reported: ${title}`);
-              return;
+            for (const { title, body } of reports) {
+              const reported = open.find(issue => issue.title === title);
+              if (reported && title !== failure) {
+                core.info(`already reported: ${title}`);
+              } else if (${{ inputs.dry_run || false }}) {
+                core.info(`dry run, would report: ${title}\n${body}`);
+              } else if (reported) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner, repo: context.repo.repo, issue_number: reported.number, body,
+                });
+              } else {
+                await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body });
+                core.info(`opened: ${title}`);
+              }
             }
-            if (${{ inputs.dry_run || false }}) {
-              core.info(`dry run, would report: ${title}\n${body}`);
-              return;
-            }
-            if (reported) {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner, repo: context.repo.repo, issue_number: reported.number, body,
-              });
-              return;
-            }
-            await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body });
-            core.info(`opened: ${title}`);

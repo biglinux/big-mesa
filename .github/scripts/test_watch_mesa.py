@@ -45,6 +45,8 @@ class TestUpstream(unittest.TestCase):
 
         def urlopen(request, timeout):
             sent[request.full_url] = request.get_header("Authorization")
+            # urllib repeats these, and only these, to the server it is redirected to.
+            self.assertNotIn("Authorization", request.headers)
             return Response(b"[]")
 
         real = watch_mesa.urllib.request.urlopen
@@ -375,6 +377,86 @@ class TestFollow(unittest.TestCase):
                     with self.assertRaises(watch_mesa.PkgbuildError):
                         watch_mesa.regenerate_sums(self.root, self.root)
                     self.assertEqual(watch_mesa.read_pkgbuild(self.root), read())
+
+
+class TestBaseline(unittest.TestCase):
+    """update_baseline() from testing's database and build-package's log."""
+
+    BEFORE = "# The numbers check() compares against.\n# mesa-big 98.0.0-1, simulated GPUs.\n" \
+             "amd shaders=9 code_size=700\nintel shaders=8 inst=600 spills=2\n"
+    BETTER = ("amd shaders=9 code_size=690", "intel shaders=8 inst=600 spills=2", "intel-xe2 shaders=7 inst=5")
+
+    def setUp(self):
+        self.root = self.enterContext(tempfile.TemporaryDirectory())
+        os.mkdir(os.path.join(self.root, "mesa-big"))
+        shutil.copy(os.path.join(ROOT, "mesa-big", "PKGBUILD"), os.path.join(self.root, "mesa-big"))
+        self.path = os.path.join(self.root, watch_mesa.BASELINE)
+        with open(self.path, "w", encoding="utf-8") as out:
+            out.write(self.BEFORE)
+        self.published = "99.0.0-2"
+        self.issues = []
+        self.logs = {1: self.build("99.0.0-2", *self.BETTER), 2: self.build("99.0.0-1", *self.BETTER)}
+        self.enterContext(mock.patch.object(watch_mesa, "fetch", self.fetch))
+        self.enterContext(mock.patch.object(watch_mesa, "log"))
+
+    @staticmethod
+    def build(version, *summary):
+        lines = (f"\x1b[1m==> Making package: mesa-big {version} (Thu 24 Dec 2026)\x1b[0m", *summary)
+        return "".join(f"2026-12-24T06:56:46.9510533Z {line}\n" for line in lines).encode()
+
+    def fetch(self, url):
+        if url in watch_mesa.TESTING_VIEW:
+            return database({"mesa-big": self.published})
+        if url.startswith(watch_mesa.ISSUES):
+            return json.dumps([{"title": title} for title in self.issues]).encode()
+        if url.endswith("/logs"):
+            return self.logs[int(url.split("/")[-2])]
+        if url.endswith("/jobs"):
+            run = int(url.split("/")[-2])
+            return json.dumps({"jobs": [{"id": 0, "name": "package / Announce start"},
+                                        {"id": run, "name": watch_mesa.BUILD_JOB}]}).encode()
+        titles = {7: "another-package", 2: "mesa-big", 1: "mesa-big"}
+        return json.dumps({"workflow_runs": [
+            {"id": run, "display_title": title, "html_url": f"run/{run}"} for run, title in titles.items()]}).encode()
+
+    def baseline(self):
+        with open(self.path, encoding="utf-8") as source:
+            return source.read()
+
+    def update(self):
+        result = os.path.join(self.root, "baseline.json")
+        watch_mesa.update_baseline(self.root, result)
+        with open(result, encoding="utf-8") as source:
+            return json.load(source)
+
+    def test_published_release_recorded(self):
+        result = self.update()
+        self.assertEqual((result["status"], result["run"]), ("updated", "run/1"))
+        self.assertEqual(self.baseline().splitlines()[1:], ["# mesa-big 99.0.0-2, simulated GPUs.", *self.BETTER])
+
+    def test_worse_code_reported_once(self):
+        self.logs[1] = self.build("99.0.0-2", self.BETTER[0], "intel shaders=8 inst=600 spills=3")
+        result = self.update()
+        self.assertEqual((result["status"], result["worse"]), ("worse", ["intel spills: 2 -> 3"]))
+        self.issues = [result["title"]]
+        self.logs = {}
+        self.assertEqual(self.update()["status"], "reported")
+        self.assertEqual(self.baseline(), self.BEFORE)
+
+    def test_older_release_ignored(self):
+        for self.published in ("98.0.0-1", "97.0.0-3"):
+            with self.subTest(published=self.published):
+                self.assertEqual(self.update()["status"], "none")
+        self.assertEqual(self.baseline(), self.BEFORE)
+
+    def test_incomplete_log_refused(self):
+        for log in (self.build("99.0.0-2"), self.build("99.0.0-2", self.BETTER[0]),
+                    self.build("99.0.0-2", self.BETTER[0], "intel shaders=8 inst=600"),
+                    self.build("99.0.0-3", *self.BETTER)):
+            self.logs[1] = log
+            with self.subTest(log=log), self.assertRaises(watch_mesa.PkgbuildError):
+                self.update()
+            self.assertEqual(self.baseline(), self.BEFORE)
 
 
 class TestDispatchRun(unittest.TestCase):
